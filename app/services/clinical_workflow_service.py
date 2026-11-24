@@ -9,6 +9,7 @@ from app.models.pharmacy import Medication, Prescription, PrescriptionItem
 from app.models.radiology import Radiology
 from app.models.user import User
 from app.services.order_workflow_service import OrderWorkflowService
+from app.services.lab_service import LabService
 from app.utils.validators import Validators
 
 
@@ -80,28 +81,37 @@ class ClinicalWorkflowService:
                 record.facility_slug,
                 record.facility_id,
             )
-            lab_order = LabOrder(
-                patient_id=record.patient_id,
-                test_id=test.id,
-                facility_slug=record.facility_slug,
-                ordered_by=current_user.id,
-                priority=ClinicalWorkflowService._lab_priority(order),
-                notes=f"{marker}\n{Validators.sanitize_string(str(order.get('notes') or 'Consultation order'))}",
-                order_date=datetime.utcnow(),
+            lab_order, _ = LabService.create_lab_order(
+                {
+                    "patient_id": record.patient_id,
+                    "test_id": test.id,
+                    "facility_id": record.facility_id,
+                    "facility_slug": record.facility_slug,
+                    "branch_id": getattr(record.patient, "branch_id", None) or getattr(record.patient, "department_id", None),
+                    "department_id": getattr(record.patient, "department_id", None),
+                    "priority": ClinicalWorkflowService._lab_priority(order),
+                    "notes": f"{marker}\n{Validators.sanitize_string(str(order.get('notes') or 'Consultation order'))}",
+                    "order_date": datetime.utcnow(),
+                    "price_snapshot": test.price or 0,
+                    "currency_snapshot": test.currency or "NGN",
+                    "test_name": test.name,
+                },
+                current_user.id,
+                idempotency_key=ClinicalWorkflowService._code("LABORDER", marker),
+                payload_hash=None,
+                commit=False,
             )
-            db_session.add(lab_order)
-            db_session.flush()
             OrderWorkflowService.record(
                 facility_slug=record.facility_slug,
                 patient_id=record.patient_id,
                 order_type="lab",
                 order_id=lab_order.id,
                 event_type="consultation_order_created",
-                status="PENDING",
+                status=lab_order.status,
                 title="Consultation lab order created",
                 message=f"{test_name} ordered from consultation.",
                 actor_id=current_user.id,
-                target_role="LAB_TECH",
+                target_role="BILLING" if lab_order.status == "AWAITING_PAYMENT" else "LAB_TECH",
                 metadata={"consultation_id": record.id, "test_name": test_name},
             )
             created.append(lab_order)
@@ -109,7 +119,7 @@ class ClinicalWorkflowService:
         if created:
             ClinicalWorkflowService.notify_roles(
                 record.facility_slug,
-                ["LAB_TECH", "ADMIN"],
+                ["BILLING", "ADMIN"] if any(item.status == "AWAITING_PAYMENT" for item in created) else ["LAB_TECH", "ADMIN"],
                 "info",
                 "New lab order",
                 f"{len(created)} lab order(s) for {patient_name}",

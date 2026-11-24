@@ -77,10 +77,13 @@ type LabOrder = {
   patient_id: string;
   test_id: string;
   ordered_by: string;
-  status: "PENDING" | "COLLECTED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED" | string;
+  status: "AWAITING_PAYMENT" | "PENDING" | "COLLECTED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED" | string;
   priority?: "ROUTINE" | "URGENT" | "STAT" | string | null;
   notes?: string | null;
   completed_at?: string | null;
+  price_snapshot?: number | null;
+  currency_snapshot?: string | null;
+  invoice_id?: string | null;
   result?: LabResult | null;
   created_at: string;
 };
@@ -190,6 +193,7 @@ const Laboratory = () => {
 
   const summary = useMemo(
     () => ({
+      awaitingPayment: orders.filter((order) => order.status === "AWAITING_PAYMENT").length,
       pending: orders.filter((order) => order.status === "PENDING").length,
       inProgress: orders.filter((order) => order.status === "IN_PROGRESS").length,
       completed: orders.filter((order) => order.status === "COMPLETED").length,
@@ -378,8 +382,9 @@ const Laboratory = () => {
           </div>
         )}
 
-        <div className="grid gap-4 md:grid-cols-4">
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
           <Metric label="Active Tests" value={String(tests.length)} icon={TestTube2} />
+          <Metric label="Awaiting Payment" value={String(summary.awaitingPayment)} icon={AlertTriangle} />
           <Metric label="Pending" value={String(summary.pending)} icon={FlaskConical} />
           <Metric label="In Progress" value={String(summary.inProgress)} icon={AlertTriangle} />
           <Metric label="Completed" value={String(summary.completed)} icon={CheckCircle2} />
@@ -439,6 +444,17 @@ const Laboratory = () => {
                           <p className="mt-1 text-xs text-muted-foreground">
                             Priority {order.priority || "ROUTINE"}
                           </p>
+                          {order.price_snapshot != null && (
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              Ordered price: {new Intl.NumberFormat("en-NG", {
+                                style: "currency",
+                                currency: order.currency_snapshot || "NGN",
+                              }).format(order.price_snapshot)}
+                            </p>
+                          )}
+                          {order.status === "AWAITING_PAYMENT" && (
+                            <p className="mt-1 text-xs font-medium text-amber-700">Processing starts after billing records full payment.</p>
+                          )}
                         </div>
                         <div className="text-sm text-muted-foreground">
                           {order.notes || "No notes"}
@@ -454,7 +470,7 @@ const Laboratory = () => {
                               Start
                             </Button>
                           )}
-                          {order.status !== "COMPLETED" && order.status !== "CANCELLED" && (
+                          {order.status !== "AWAITING_PAYMENT" && order.status !== "COMPLETED" && order.status !== "CANCELLED" && (
                             <Button
                               onClick={() => {
                                 setError("");

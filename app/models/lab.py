@@ -56,17 +56,21 @@ class LabOrder(BaseModel):
             'idempotency_key',
             unique=True,
         ),
+        Index('uq_lab_orders_invoice_id', 'invoice_id', unique=True),
     )
 
     patient_id = Column(String(36), ForeignKey('patients.id'), nullable=False, index=True)
     test_id = Column(String(36), ForeignKey('lab_tests.id'), nullable=False)
+    invoice_id = Column(String(36), ForeignKey('invoices.id'), nullable=True)
+    price_snapshot = Column(Numeric(10, 2), nullable=True)
+    currency_snapshot = Column(String(3), nullable=True)
     facility_id = Column(String(36), ForeignKey('facilities.id'), nullable=True, index=True)
     facility_slug = Column(String(100), ForeignKey('facilities.slug'), nullable=True, index=True)
     department_id = Column(String(36), nullable=True, index=True)
     branch_id = Column(String(36), ForeignKey('branches.id'), nullable=True, index=True)
     ordered_by = Column(String(36), ForeignKey('users.id'))
     performed_by = Column(String(36), ForeignKey('users.id'))
-    status = Column(String(50), default='PENDING', index=True)  # PENDING, COLLECTED, IN_PROGRESS, COMPLETED, CANCELLED
+    status = Column(String(50), default='PENDING', index=True)  # AWAITING_PAYMENT, PENDING, COLLECTED, IN_PROGRESS, COMPLETED, CANCELLED
     priority = Column(String(20), default='ROUTINE')  # ROUTINE, URGENT, EMERGENCY
     notes = Column(Text)
     idempotency_key = Column(String(200), nullable=True)
@@ -78,7 +82,7 @@ class LabOrder(BaseModel):
     # Relationships
     results = relationship('LabResult', backref='order', lazy=True, cascade='all, delete-orphan')
 
-    STATUSES = ['PENDING', 'COLLECTED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED']
+    STATUSES = ['AWAITING_PAYMENT', 'PENDING', 'COLLECTED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED']
     PRIORITIES = ['ROUTINE', 'URGENT', 'EMERGENCY']
 
     def to_dict(self):

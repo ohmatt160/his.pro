@@ -182,6 +182,82 @@ class DepartmentsPublicProfileTest(unittest.TestCase):
                 self.assertEqual(patient.status_code, 201, patient.text)
                 self.assertEqual(patient.json()["department_id"], general_id)
 
+                lab_order_payload = {
+                    "patient_id": patient.json()["id"],
+                    "test_id": published_test.json()["id"],
+                    "priority": "ROUTINE",
+                }
+                lab_order_headers = {
+                    **headers,
+                    "Idempotency-Key": "test:department:lab-order-price-snapshot",
+                }
+                lab_order = await client.post(
+                    "/api/v1/laboratory/orders",
+                    json=lab_order_payload,
+                    headers=lab_order_headers,
+                )
+                self.assertEqual(lab_order.status_code, 201, lab_order.text)
+                self.assertEqual(lab_order.json()["price_snapshot"], 8000)
+                self.assertEqual(lab_order.json()["currency_snapshot"], "NGN")
+                self.assertEqual(lab_order.json()["status"], "AWAITING_PAYMENT")
+                self.assertTrue(lab_order.json()["invoice_id"])
+
+                unpaid_collection = await client.put(
+                    f"/api/v1/laboratory/orders/{lab_order.json()['id']}",
+                    json={"status": "COLLECTED"},
+                    headers=headers,
+                )
+                self.assertEqual(unpaid_collection.status_code, 409, unpaid_collection.text)
+
+                invoice = await client.get(
+                    f"/api/v1/billing/invoices/{lab_order.json()['invoice_id']}",
+                    headers=headers,
+                )
+                self.assertEqual(invoice.status_code, 200, invoice.text)
+                self.assertEqual(invoice.json()["amount"], 8000)
+                self.assertEqual(invoice.json()["status"], "PENDING")
+
+                updated_test = await client.put(
+                    f"/api/v1/laboratory/tests/{published_test.json()['id']}",
+                    json={
+                        "name": "Full Blood Count",
+                        "code": "FBC-PUBLIC",
+                        "price": 9500,
+                        "is_public": True,
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(updated_test.status_code, 200, updated_test.text)
+                self.assertEqual(updated_test.json()["price"], 9500)
+
+                replayed_lab_order = await client.post(
+                    "/api/v1/laboratory/orders",
+                    json=lab_order_payload,
+                    headers=lab_order_headers,
+                )
+                self.assertEqual(replayed_lab_order.status_code, 200, replayed_lab_order.text)
+                self.assertEqual(replayed_lab_order.json()["id"], lab_order.json()["id"])
+                self.assertEqual(replayed_lab_order.json()["price_snapshot"], 8000)
+
+                payment = await client.post(
+                    f"/api/v1/billing/invoices/{lab_order.json()['invoice_id']}/payments",
+                    json={"amount": 8000, "payment_method": "CASH"},
+                    headers={**headers, "Idempotency-Key": "test:diagnostic:payment-01"},
+                )
+                self.assertEqual(payment.status_code, 201, payment.text)
+                released_order = await client.get(
+                    f"/api/v1/laboratory/orders/{lab_order.json()['id']}",
+                    headers=headers,
+                )
+                self.assertEqual(released_order.json()["status"], "PENDING")
+
+                immutable_invoice = await client.put(
+                    f"/api/v1/billing/invoices/{lab_order.json()['invoice_id']}",
+                    json={"status": "CANCELLED"},
+                    headers=headers,
+                )
+                self.assertEqual(immutable_invoice.status_code, 409, immutable_invoice.text)
+
                 referral = await client.post(
                     "/api/v1/referrals",
                     json={

@@ -110,6 +110,7 @@ def _get_payment_for_user(payment_id: str, current_user: User) -> Payment:
     if not payment or not payment.invoice:
         raise HTTPException(status_code=404, detail="Payment not found")
     require_tenant_row(payment.invoice, current_user, "Payment not found")
+    _ensure_invoice_branch_access(payment.invoice, current_user, db_session)
     return payment
 
 
@@ -123,6 +124,16 @@ def _publish_billing_event(event_type: str, invoice: Invoice, resource_id: str |
         resource_id=resource_id or invoice.id,
         payload={"patient_id": invoice.patient_id, "invoice_id": invoice.id, "status": invoice.status},
     )
+
+
+def _ensure_invoice_branch_access(invoice: Invoice, current_user: User, db: Session) -> None:
+    patient = db.query(Patient).filter_by(
+        id=invoice.patient_id,
+        facility_slug=invoice.facility_slug,
+    ).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    ensure_patient_branch_access(patient, current_user, invoice.branch_id or invoice.department_id)
 
 
 @router.get("/invoices", response_model=List[InvoiceResponse])
@@ -238,6 +249,7 @@ async def get_invoice(
 ):
     invoice = BillingService.get_invoice_by_id(invoice_id)
     require_tenant_row(invoice, current_user, "Invoice not found")
+    _ensure_invoice_branch_access(invoice, current_user, db)
 
     return _invoice_response(invoice)
 
@@ -254,6 +266,7 @@ async def add_payment(
     facility_slug = require_facility_slug(current_user)
     invoice = BillingService.get_invoice_by_id(invoice_id)
     require_tenant_row(invoice, current_user, "Invoice not found")
+    _ensure_invoice_branch_access(invoice, current_user, db)
     idempotency_key = _require_idempotency_key(idempotency_key)
     try:
         payment, created = BillingService.create_payment(
@@ -304,6 +317,36 @@ async def add_payment(
             },
         )
     _publish_billing_event("billing.payment_created", invoice, payment.id)
+    from app.models.lab import LabOrder
+    released_order = db.query(LabOrder).filter_by(
+        invoice_id=invoice.id,
+        facility_slug=facility_slug,
+        status="PENDING",
+    ).first()
+    if released_order:
+        from app.services.order_workflow_service import OrderWorkflowService
+        OrderWorkflowService.record(
+            facility_slug=facility_slug,
+            patient_id=released_order.patient_id,
+            order_type="lab",
+            order_id=released_order.id,
+            event_type="diagnostic_payment_cleared",
+            status="PENDING",
+            title="Diagnostic order ready",
+            message="Payment cleared; the diagnostic order is ready for laboratory processing.",
+            actor_id=current_user.id,
+            target_role="LAB_TECH",
+            metadata={"invoice_id": invoice.id},
+        )
+        publish_tenant_event(
+            event_type="lab_order.updated",
+            facility_slug=facility_slug,
+            branch_id=released_order.branch_id or released_order.department_id,
+            roles=["ADMIN", "BRANCH_ADMIN", "DOCTOR", "NURSE", "LAB_TECH"],
+            modules=["lab", "consultations", "records"],
+            resource_id=released_order.id,
+            payload={"patient_id": released_order.patient_id, "status": released_order.status},
+        )
 
     return _payment_response(payment)
 
@@ -318,6 +361,7 @@ async def get_invoice_payments(
 ):
     invoice = BillingService.get_invoice_by_id(invoice_id)
     require_tenant_row(invoice, current_user, "Invoice not found")
+    _ensure_invoice_branch_access(invoice, current_user, db)
 
     payments = (
         db.query(Payment)
@@ -368,6 +412,15 @@ async def update_invoice(
 ):
     invoice = BillingService.get_invoice_by_id(invoice_id)
     require_tenant_row(invoice, current_user, "Invoice not found")
+    _ensure_invoice_branch_access(invoice, current_user, db)
+
+    from app.models.lab import LabOrder
+    linked_order = db.query(LabOrder.id).filter_by(
+        invoice_id=invoice.id,
+        facility_slug=invoice.facility_slug,
+    ).first()
+    if linked_order:
+        raise HTTPException(status_code=409, detail="Diagnostic invoices are immutable; manage changes through the diagnostic order workflow")
 
     updated_invoice = BillingService.update_invoice(invoice, data.model_dump(exclude_unset=True))
     _publish_billing_event("billing.invoice_updated", updated_invoice)

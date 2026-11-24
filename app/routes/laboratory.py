@@ -23,6 +23,7 @@ from app.models.user import User
 from app.models.patient import Patient
 from app.models.facility import Facility
 from app.models.lab import LabOrder, LabResult
+from app.models.billing import Invoice
 from app.utils.idempotency import (
     IdempotencyConflictError,
     idempotency_payload_hash,
@@ -66,6 +67,9 @@ def _lab_order_response(order, result=None) -> LabOrderResponse:
         facility_slug=order.facility_slug,
         department_id=order.department_id,
         branch_id=order.branch_id or order.department_id,
+        price_snapshot=float(order.price_snapshot) if order.price_snapshot is not None else None,
+        currency_snapshot=order.currency_snapshot,
+        invoice_id=order.invoice_id,
         result=_lab_result_response(result) if result else None,
         created_at=order.created_at.isoformat() if order.created_at else "",
         updated_at=order.updated_at.isoformat() if order.updated_at else None
@@ -82,6 +86,20 @@ def _lab_result_response(result) -> LabResultResponse:
         notes=result.notes,
         created_at=result.created_at.isoformat() if result.created_at else "",
         updated_at=result.updated_at.isoformat() if result.updated_at else None
+    )
+
+
+def _ensure_lab_order_branch_access(order: LabOrder, current_user: User, db: Session) -> None:
+    patient = db.query(Patient).filter_by(
+        id=order.patient_id,
+        facility_slug=order.facility_slug,
+    ).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Lab order not found")
+    ensure_patient_branch_access(
+        patient,
+        current_user,
+        order.branch_id or order.department_id,
     )
 
 
@@ -175,9 +193,14 @@ async def get_lab_orders(
         ensure_patient_branch_access(patient, current_user, branch_id)
         query = query.filter_by(patient_id=patient_id)
     if status:
+        if status == "AWAITING_PAYMENT" and current_user.role == "LAB_TECH":
+            return []
         query = query.filter_by(status=status)
     else:
-        query = query.filter(LabOrder.status.in_(["PENDING", "COLLECTED", "IN_PROGRESS", "COMPLETED"]))
+        visible_statuses = ["PENDING", "COLLECTED", "IN_PROGRESS", "COMPLETED"]
+        if current_user.role != "LAB_TECH":
+            visible_statuses.append("AWAITING_PAYMENT")
+        query = query.filter(LabOrder.status.in_(visible_statuses))
     orders = (
         query.order_by(LabOrder.order_date.desc())
         .offset((page - 1) * per_page)
@@ -228,6 +251,10 @@ async def create_lab_order(
     payload['facility_slug'] = facility_slug
     payload['branch_id'] = branch_id or patient.branch_id or patient.department_id
     payload['department_id'] = branch_id or patient.department_id
+    request_payload = payload.copy()
+    payload['price_snapshot'] = test.price or 0
+    payload['currency_snapshot'] = test.currency or "NGN"
+    payload['test_name'] = test.name
 
     try:
         order, created = LabService.create_lab_order(
@@ -236,7 +263,7 @@ async def create_lab_order(
             idempotency_key=idempotency_key,
             payload_hash=idempotency_payload_hash({
                 "facility_slug": facility_slug,
-                "order": payload,
+                "order": request_payload,
             }),
         )
     except IdempotencyConflictError as exc:
@@ -252,18 +279,39 @@ async def create_lab_order(
             title="Lab order created",
             message=f"Lab order created for test {test.name}.",
             actor_id=current_user.id,
-            target_role="LAB_TECH",
+            target_role="BILLING" if order.status == "AWAITING_PAYMENT" else "LAB_TECH",
             metadata={"test_id": test.id, "test_name": test.name},
         )
         publish_tenant_event(
             event_type="lab_order.created",
             facility_slug=facility_slug,
             branch_id=order.branch_id or order.department_id,
-            roles=["ADMIN", "BRANCH_ADMIN", "DOCTOR", "NURSE", "LAB_TECH"],
-            modules=["lab", "consultations", "records"],
+            roles=["ADMIN", "BRANCH_ADMIN", "DOCTOR", "NURSE"],
+            modules=["consultations", "records"],
             resource_id=order.id,
             payload={"patient_id": order.patient_id, "status": order.status},
         )
+        invoice = db.query(Invoice).filter_by(id=order.invoice_id, facility_slug=facility_slug).first()
+        if invoice:
+            PatientNotificationService.create(
+                facility_slug=facility_slug,
+                patient=patient,
+                notification_type="bill_created",
+                title="Diagnostic bill created",
+                message="A new hospital bill is available. Please sign in or contact your care team for details.",
+                source_type="invoice",
+                source_id=invoice.id,
+                metadata={"invoice_number": invoice.invoice_number},
+            )
+            publish_tenant_event(
+                event_type="billing.invoice_created",
+                facility_slug=facility_slug,
+                branch_id=invoice.branch_id or invoice.department_id,
+                roles=["ADMIN", "BRANCH_ADMIN", "RECEPTIONIST", "BILLING"],
+                modules=["billing"],
+                resource_id=invoice.id,
+                payload={"patient_id": invoice.patient_id, "invoice_id": invoice.id, "status": invoice.status},
+            )
     else:
         response.status_code = status.HTTP_200_OK
 
@@ -278,6 +326,9 @@ async def get_lab_order(
 ):
     order = LabService.get_lab_order_by_id(order_id)
     require_tenant_row(order, current_user, "Lab order not found")
+    _ensure_lab_order_branch_access(order, current_user, db)
+    if current_user.role == "LAB_TECH" and order.status == "AWAITING_PAYMENT":
+        raise HTTPException(status_code=404, detail="Lab order not found")
 
     return _lab_order_response(order)
 
@@ -292,11 +343,37 @@ async def update_lab_order_status(
     facility_slug = require_facility_slug(current_user)
     order = LabService.get_lab_order_by_id(order_id)
     require_tenant_row(order, current_user, "Lab order not found")
+    _ensure_lab_order_branch_access(order, current_user, db)
+    if current_user.role == "LAB_TECH" and order.status == "AWAITING_PAYMENT":
+        raise HTTPException(status_code=404, detail="Lab order not found")
 
     if not data.status:
         raise HTTPException(status_code=400, detail="Status is required")
+    if data.status == "COMPLETED" and order.status != "COMPLETED":
+        raise HTTPException(status_code=409, detail="Complete an order by releasing its result")
 
     previous_status = order.status
+    if data.status in {"PENDING", "COLLECTED", "IN_PROGRESS", "COMPLETED"} and order.invoice_id:
+        from app.models.billing import Invoice
+        invoice = db.query(Invoice).filter_by(
+            id=order.invoice_id, facility_slug=facility_slug
+        ).first()
+        if not invoice or (float(invoice.total or 0) > 0 and invoice.status != "PAID"):
+            raise HTTPException(status_code=409, detail="Diagnostic order cannot enter the lab worklist until its invoice is paid in full")
+    if data.status == "CANCELLED" and order.invoice_id:
+        from sqlalchemy import func
+        from app.models.billing import Invoice, Payment
+        invoice_query = db.query(Invoice).filter_by(id=order.invoice_id, facility_slug=facility_slug)
+        if db.bind and db.bind.dialect.name == "postgresql":
+            invoice_query = invoice_query.with_for_update()
+        invoice = invoice_query.first()
+        if not invoice:
+            raise HTTPException(status_code=409, detail="The linked diagnostic invoice is unavailable")
+        paid = db.query(func.coalesce(func.sum(Payment.amount), 0)).filter_by(invoice_id=invoice.id).scalar()
+        if paid:
+            raise HTTPException(status_code=409, detail="A paid diagnostic order requires a refund workflow before cancellation")
+        invoice.status = "CANCELLED"
+        db.add(invoice)
     updated_order = LabService.update_lab_order_status(order, data.status)
     if updated_order.status == "COLLECTED" and previous_status != "COLLECTED":
         OrderWorkflowService.record(
@@ -335,6 +412,7 @@ async def get_lab_result(
 ):
     order = LabService.get_lab_order_by_id(order_id)
     require_tenant_row(order, current_user, "Lab order not found")
+    _ensure_lab_order_branch_access(order, current_user, db)
 
     result = LabService.get_result_by_order(order_id)
     if not result:
@@ -354,6 +432,16 @@ async def create_lab_result(
     facility_slug = require_facility_slug(current_user)
     order = LabService.get_lab_order_by_id(order_id)
     require_tenant_row(order, current_user, "Lab order not found")
+    _ensure_lab_order_branch_access(order, current_user, db)
+
+    if current_user.role == "LAB_TECH" and order.status == "AWAITING_PAYMENT":
+        raise HTTPException(status_code=404, detail="Lab order not found")
+
+    if order.invoice_id:
+        from app.models.billing import Invoice
+        invoice = db.query(Invoice).filter_by(id=order.invoice_id, facility_slug=facility_slug).first()
+        if not invoice or (float(invoice.total or 0) > 0 and invoice.status != "PAID"):
+            raise HTTPException(status_code=409, detail="Lab results cannot be released before the diagnostic invoice is paid in full")
 
     if order.status == 'COMPLETED':
         existing_result = LabService.get_result_by_order(order_id)

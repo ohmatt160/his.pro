@@ -72,6 +72,9 @@ class LabOrderResponse(BaseModel):
     facility_slug: Optional[str]
     department_id: Optional[str] = None
     branch_id: Optional[str] = None
+    price_snapshot: Optional[float] = None
+    currency_snapshot: Optional[str] = None
+    invoice_id: Optional[str] = None
     result: Optional[LabResultResponse] = None
     created_at: str
     updated_at: Optional[str]

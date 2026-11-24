@@ -1,6 +1,11 @@
 from datetime import datetime
+from decimal import Decimal
+import hashlib
+import uuid
 from sqlalchemy.exc import IntegrityError
 from app.models.lab import LabTest, LabOrder, LabResult
+from app.models.billing import Invoice, InvoiceItem
+from app.services.billing_service import BillingService
 from app.extensions import db
 from app.utils.idempotency import verify_idempotent_replay
 
@@ -69,8 +74,8 @@ class LabService:
     # ==================== Lab Orders ====================
     
     @staticmethod
-    def create_lab_order(data, ordered_by_id, idempotency_key=None, payload_hash=None):
-        """Create a new lab order"""
+    def create_lab_order(data, ordered_by_id, idempotency_key=None, payload_hash=None, commit=True):
+        """Create a diagnostic order and its immutable-price invoice atomically."""
         existing = LabOrder.query.filter_by(
             facility_slug=data.get('facility_slug'),
             idempotency_key=idempotency_key,
@@ -82,9 +87,29 @@ class LabService:
         if isinstance(order_date, str):
             order_date = datetime.fromisoformat(order_date)
 
+        price = Decimal(str(data.get('price_snapshot') or 0))
+        invoice = Invoice(
+            id=str(uuid.uuid4()),
+            patient_id=data['patient_id'],
+            invoice_number=BillingService.generate_invoice_number(),
+            facility_id=data.get('facility_id'),
+            facility_slug=data.get('facility_slug'),
+            branch_id=data.get('branch_id') or data.get('department_id'),
+            department_id=data.get('department_id') or data.get('branch_id'),
+            status='PAID' if price == 0 else 'PENDING',
+            subtotal=price,
+            total=price,
+            paid_date=order_date if price == 0 else None,
+            notes='Diagnostic order invoice',
+            invoice_date=order_date,
+            idempotency_key=f"lab-order:{hashlib.sha256(idempotency_key.encode()).hexdigest()}" if idempotency_key else None,
+            idempotency_payload_hash=payload_hash,
+        )
         order = LabOrder(
             patient_id=data['patient_id'],
             test_id=data['test_id'],
+            price_snapshot=data.get('price_snapshot'),
+            currency_snapshot=data.get('currency_snapshot'),
             facility_id=data.get('facility_id'),
             facility_slug=data.get('facility_slug'),
             branch_id=data.get('branch_id') or data.get('department_id'),
@@ -94,10 +119,24 @@ class LabService:
             notes=data.get('notes'),
             idempotency_key=idempotency_key,
             idempotency_payload_hash=payload_hash,
-            order_date=order_date
+            order_date=order_date,
+            invoice_id=invoice.id,
+            status='PENDING' if price == 0 else 'AWAITING_PAYMENT',
         )
         try:
-            order.save()
+            db.session.add_all([invoice, order])
+            db.session.flush()
+            db.session.add(InvoiceItem(
+                invoice_id=invoice.id,
+                description=f"Diagnostic test: {data.get('test_name') or 'Lab test'}",
+                quantity=1,
+                unit_price=price,
+                total=price,
+            ))
+            if commit:
+                db.session.commit()
+            else:
+                db.session.flush()
             return order, True
         except IntegrityError:
             db.session.rollback()
@@ -108,6 +147,9 @@ class LabService:
             if not existing:
                 raise
             return verify_idempotent_replay(existing, payload_hash), False
+        except Exception:
+            db.session.rollback()
+            raise
     
     @staticmethod
     def get_lab_order_by_id(order_id):

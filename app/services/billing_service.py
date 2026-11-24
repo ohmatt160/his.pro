@@ -4,6 +4,7 @@ from decimal import Decimal
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from app.models.billing import Invoice, InvoiceItem, Payment, InsuranceProvider, InsuranceClaim
+from app.models.lab import LabOrder
 from app.extensions import db, db_session
 
 
@@ -245,6 +246,16 @@ class BillingService:
                 invoice.status = 'PARTIAL'
 
             db_session.add(invoice)
+            if total_paid >= invoice.total:
+                linked_order = (
+                    db_session.query(LabOrder)
+                    .filter(LabOrder.invoice_id == invoice.id)
+                    .with_for_update()
+                    .first()
+                )
+                if linked_order and linked_order.status == "AWAITING_PAYMENT":
+                    linked_order.status = "PENDING"
+                    db_session.add(linked_order)
             db_session.commit()
         except IntegrityError:
             db_session.rollback()

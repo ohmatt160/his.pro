@@ -1502,7 +1502,7 @@ class SetupEndpointTest(unittest.TestCase):
             )
 
             self.assertEqual(lab_order_create.status_code, 201, lab_order_create.text)
-            self.assertEqual(lab_order_create.json()["status"], "PENDING")
+            self.assertEqual(lab_order_create.json()["status"], "AWAITING_PAYMENT")
             self.assertEqual(lab_order_create.json()["facility_slug"], "sunrise-medical-centre")
             lab_order_replay = await client.post(
                 "/api/v1/laboratory/orders",
@@ -1519,6 +1519,19 @@ class SetupEndpointTest(unittest.TestCase):
             )
             self.assertEqual(lab_order_replay.status_code, 200, lab_order_replay.text)
             self.assertEqual(lab_order_replay.json()["id"], lab_order_create.json()["id"])
+            unpaid_lab_collection = await client.put(
+                f"/api/v1/laboratory/orders/{lab_order_create.json()['id']}",
+                json={"status": "COLLECTED"},
+                headers=headers,
+            )
+            self.assertEqual(unpaid_lab_collection.status_code, 409, unpaid_lab_collection.text)
+            lab_payment = await client.post(
+                f"/api/v1/billing/invoices/{lab_order_create.json()['invoice_id']}/payments",
+                json={"amount": 7500, "payment_method": "CASH"},
+                headers={**headers, "Idempotency-Key": "test:setup:labpayment"},
+            )
+            self.assertEqual(lab_payment.status_code, 201, lab_payment.text)
+            self.assertEqual(lab_payment.json()["invoice_id"], lab_order_create.json()["invoice_id"])
 
             lab_created_workflow = await client.get(
                 f"/api/v1/order-workflow?order_id={lab_order_create.json()['id']}&event_type=consultation_order_created",
