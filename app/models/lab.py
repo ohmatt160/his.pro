@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Numeric, Boolean, DateTime, Text, ForeignKey, Index
+from sqlalchemy import Column, String, Numeric, Boolean, DateTime, Text, ForeignKey, Index, Integer
 from sqlalchemy.orm import relationship
 from app.models.base_model import BaseModel
 
@@ -26,6 +26,10 @@ class LabTest(BaseModel):
     reference_range = Column(String(100))  # Normal reference range
     price = Column(Numeric(10, 2), default=0)
     is_active = Column(Boolean, default=True)
+    is_public = Column(Boolean, nullable=False, default=False, server_default="false")
+    preparation_instructions = Column(Text)
+    turnaround_hours = Column(Integer)
+    currency = Column(String(3), nullable=False, default="NGN", server_default="NGN")
 
     # Relationships
     orders = relationship('LabOrder', backref='test', lazy=True)

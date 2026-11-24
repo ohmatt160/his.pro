@@ -44,6 +44,10 @@ def _lab_test_response(test) -> LabTestResponse:
         reference_range=test.reference_range,
         price=float(test.price) if test.price is not None else None,
         is_active=test.is_active,
+        is_public=test.is_public,
+        preparation_instructions=test.preparation_instructions,
+        turnaround_hours=test.turnaround_hours,
+        currency=test.currency,
         created_at=test.created_at.isoformat() if test.created_at else "",
         updated_at=test.updated_at.isoformat() if test.updated_at else None
     )

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useTenantParams } from "@/context/TenantRoutingContext";
-import { ArrowLeft, Building2, Clock, Globe, Phone } from "lucide-react";
+import { ArrowLeft, Building2, Clock, Globe, Phone, TestTube2 } from "lucide-react";
 import { apiClient } from "@/api/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,12 +24,22 @@ type PublicDepartment = {
 };
 
 type PublicProfileData = {
-  is_public: boolean;
   display_name: string;
   description: string;
   phone: string;
   email: string;
   departments: PublicDepartment[];
+  diagnostic_services: Array<{
+    id: string;
+    name: string;
+    code: string;
+    description?: string | null;
+    category?: string | null;
+    price?: number | null;
+    currency: string;
+    preparation_instructions?: string | null;
+    turnaround_hours?: number | null;
+  }>;
 };
 
 const PublicHospital = () => {
@@ -41,7 +51,7 @@ const PublicHospital = () => {
   useEffect(() => {
     if (!facilitySlug) return;
     apiClient
-      .get<PublicProfileData>(`/facilities/${facilitySlug}/public-profile`)
+      .get<PublicProfileData>(`/public/facilities/${facilitySlug}`)
       .then((data) => {
         setProfile(data);
         setError("");
@@ -80,7 +90,7 @@ const PublicHospital = () => {
       <header className="border-b border-border bg-card/80 px-6 py-4 backdrop-blur-lg">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
           <Button asChild variant="ghost" className="gap-2"><Link to={`/dashboard/${facilitySlug}/public-profile`}><ArrowLeft className="h-4 w-4" /> Back</Link></Button>
-          <Badge variant={profile.is_public ? "default" : "secondary"}>{profile.is_public ? "Public" : "Private preview"}</Badge>
+          <Badge variant="default">Public</Badge>
         </div>
       </header>
       <main className="mx-auto max-w-6xl space-y-6 p-6">
@@ -121,6 +131,27 @@ const PublicHospital = () => {
             </Card>
           ))}
         </section>
+
+        {profile.diagnostic_services.length > 0 && (
+          <section className="space-y-3">
+            <h2 className="flex items-center gap-2 text-xl font-bold"><TestTube2 className="h-5 w-5 text-primary" /> Diagnostic Services</h2>
+            <div className="grid gap-3 md:grid-cols-2">
+              {profile.diagnostic_services.map((service) => (
+                <Card key={service.id} className="border-border/60">
+                  <CardContent className="space-y-2 p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div><p className="font-semibold">{service.name}</p><p className="text-xs text-muted-foreground">{service.category || "Laboratory"} · {service.code}</p></div>
+                      <p className="shrink-0 text-sm font-semibold">{service.price == null ? "Ask clinic" : new Intl.NumberFormat("en-NG", { style: "currency", currency: service.currency }).format(service.price)}</p>
+                    </div>
+                    {service.description && <p className="text-sm text-muted-foreground">{service.description}</p>}
+                    {service.preparation_instructions && <p className="text-sm"><span className="font-medium">Preparation:</span> {service.preparation_instructions}</p>}
+                    {service.turnaround_hours && <p className="flex items-center gap-1 text-xs text-muted-foreground"><Clock className="h-3 w-3" /> Typical turnaround: {service.turnaround_hours} hours</p>}
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          </section>
+        )}
       </main>
     </div>
   );

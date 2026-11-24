@@ -22,6 +22,8 @@ const FORWARDED_REQUEST_HEADERS = [
   "content-type",
   "cookie",
   "idempotency-key",
+  "origin",
+  "referer",
   "user-agent",
   "x-csrf-token",
   "x-forwarded-for",

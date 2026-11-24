@@ -3,6 +3,7 @@ import {
   getRealtimeWebSocketUrl,
   invalidateRealtimeQueries,
   realtimeEventMatchesUserScope,
+  resolveRealtimeWebSocketUrl,
   type RealtimeEvent,
 } from "../lib/realtime";
 
@@ -17,6 +18,36 @@ describe("realtime endpoint configuration", () => {
     expect(getRealtimeWebSocketUrl()).toBe("wss://backend.example.test/api/v1/realtime/ws");
     vi.stubEnv("VITE_REALTIME_WS_URL", "wss://user:secret@backend.example.test/api/v1");
     expect(getRealtimeWebSocketUrl()).toBeNull();
+  });
+
+  it("rejects a same-origin Vercel socket URL", () => {
+    vi.stubEnv("VITE_REALTIME_WS_URL", `${window.location.origin.replace("https", "wss")}/api/v1`);
+    expect(getRealtimeWebSocketUrl()).toBeNull();
+  });
+
+  it("resolves the server-provided direct backend socket URL", async () => {
+    vi.stubEnv("VITE_REALTIME_WS_URL", "");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ url: "wss://backend.example.test/api/v1/realtime/ws" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    ));
+
+    await expect(resolveRealtimeWebSocketUrl()).resolves.toBe(
+      "wss://backend.example.test/api/v1/realtime/ws",
+    );
+  });
+
+  it("rejects a same-origin socket URL returned by configuration", async () => {
+    vi.stubEnv("VITE_REALTIME_WS_URL", "");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({
+        url: `wss://${window.location.host}/api/v1/realtime/ws`,
+      }), { status: 200 }),
+    ));
+
+    await expect(resolveRealtimeWebSocketUrl()).resolves.toBeNull();
   });
 });
 

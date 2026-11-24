@@ -66,6 +66,10 @@ type LabTest = {
   reference_range?: string | null;
   price?: number | null;
   is_active: boolean;
+  is_public: boolean;
+  preparation_instructions?: string | null;
+  turnaround_hours?: number | null;
+  currency: string;
 };
 
 type LabOrder = {
@@ -99,6 +103,9 @@ const emptyTestForm = {
   reference_range: "",
   price: "",
   description: "",
+  is_public: false,
+  preparation_instructions: "",
+  turnaround_hours: "",
 };
 
 const emptyOrderForm = {
@@ -249,6 +256,9 @@ const Laboratory = () => {
         reference_range: testForm.reference_range.trim() || undefined,
         price: testForm.price ? Number(testForm.price) : undefined,
         description: testForm.description.trim() || undefined,
+        is_public: testForm.is_public,
+        preparation_instructions: testForm.preparation_instructions.trim() || undefined,
+        turnaround_hours: testForm.turnaround_hours ? Number(testForm.turnaround_hours) : undefined,
       });
       setTestForm(emptyTestForm);
       setShowTestDialog(false);
@@ -527,6 +537,16 @@ const Laboratory = () => {
                 onChange={(event) => setTestForm((current) => ({ ...current, description: event.target.value }))}
               />
             </div>
+            <div className="flex items-center gap-2 sm:col-span-2">
+              <Checkbox
+                id="lab-test-public"
+                checked={testForm.is_public}
+                onCheckedChange={(checked) => setTestForm((current) => ({ ...current, is_public: checked === true }))}
+              />
+              <Label htmlFor="lab-test-public">Publish in public diagnostic catalogue</Label>
+            </div>
+            <Field label="Preparation Instructions" value={testForm.preparation_instructions} onChange={(value) => setTestForm((current) => ({ ...current, preparation_instructions: value }))} />
+            <Field label="Turnaround (hours)" type="number" value={testForm.turnaround_hours} onChange={(value) => setTestForm((current) => ({ ...current, turnaround_hours: value }))} />
             {error && <FormError message={error} />}
             <DialogActions onCancel={() => setShowTestDialog(false)} submitLabel="Create Test" />
           </form>

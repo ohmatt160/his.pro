@@ -11,6 +11,10 @@ class LabTestCreate(BaseModel):
     unit: Optional[str] = Field(None, max_length=20)
     reference_range: Optional[str] = Field(None)
     price: Optional[float] = Field(None, ge=0)
+    is_public: bool = False
+    preparation_instructions: Optional[str] = Field(None, max_length=2000)
+    turnaround_hours: Optional[int] = Field(None, ge=1, le=720)
+    currency: str = Field("NGN", min_length=3, max_length=3, pattern="^[A-Z]{3}$")
 
 
 class LabTestResponse(BaseModel):
@@ -23,6 +27,10 @@ class LabTestResponse(BaseModel):
     reference_range: Optional[str]
     price: Optional[float]
     is_active: bool
+    is_public: bool = False
+    preparation_instructions: Optional[str] = None
+    turnaround_hours: Optional[int] = None
+    currency: str = "NGN"
     created_at: str
     updated_at: Optional[str]
 

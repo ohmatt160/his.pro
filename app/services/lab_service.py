@@ -26,6 +26,10 @@ class LabService:
             unit=data.get('unit'),
             reference_range=data.get('reference_range'),
             price=data.get('price', 0),
+            is_public=data.get('is_public', False),
+            preparation_instructions=data.get('preparation_instructions'),
+            turnaround_hours=data.get('turnaround_hours'),
+            currency=data.get('currency', 'NGN'),
             facility_id=facility_id,
             facility_slug=facility_slug,
         )

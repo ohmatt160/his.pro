@@ -7,12 +7,68 @@ from sqlalchemy.orm import Session
 from app.extensions import db_session, get_db
 from app.models.facility import Facility
 from app.models.hospital_listing import HospitalListing
+from app.models.lab import LabTest
 from app.models.user import User
 from app.schemas.public_profile import PublicProfileUpdate, PublicService
 from app.utils.dependencies import role_required
 from app.utils.validators import Validators
 
 router = APIRouter(tags=["public-profile"])
+
+
+@router.get("/public/facilities/{slug}")
+async def get_public_facility(slug: str, db: Session = Depends(get_db)):
+    facility = db.query(Facility).filter(
+        Facility.slug == slug,
+        Facility.is_active.is_(True),
+        Facility.deletion_status == "ACTIVE",
+    ).first()
+    if not facility:
+        raise HTTPException(status_code=404, detail="Facility not found")
+
+    listing = db.query(HospitalListing).filter_by(facility_slug=facility.slug, is_public=True).first()
+    if not listing:
+        raise HTTPException(status_code=404, detail="Facility not found")
+
+    profiles = listing.department_profiles or {}
+    departments = []
+    for department in facility.departments or []:
+        profile = profiles.get(department["id"], {})
+        if not profile.get("is_visible", department.get("is_visible", False)):
+            continue
+        departments.append({
+            "id": department["id"],
+            "name": department.get("name", ""),
+            "location": department.get("location", ""),
+            "services": _normalize_services(profile.get("services", department.get("services", []))),
+        })
+
+    tests = db.query(LabTest).filter(
+        LabTest.facility_slug == facility.slug,
+        LabTest.is_active.is_(True),
+        LabTest.is_public.is_(True),
+    ).order_by(LabTest.name).limit(100).all()
+    return {
+        "display_name": listing.display_name or facility.name,
+        "description": listing.description or "",
+        "phone": listing.phone or facility.phone or "",
+        "email": listing.email or facility.email or "",
+        "departments": departments,
+        "diagnostic_services": [
+            {
+                "id": test.id,
+                "name": test.name,
+                "code": test.code,
+                "description": test.description,
+                "category": test.category,
+                "price": float(test.price) if test.price is not None else None,
+                "currency": test.currency,
+                "preparation_instructions": test.preparation_instructions,
+                "turnaround_hours": test.turnaround_hours,
+            }
+            for test in tests
+        ],
+    }
 
 
 def _facility_or_404(slug: str) -> Facility:

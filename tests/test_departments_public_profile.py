@@ -54,7 +54,7 @@ class DepartmentsPublicProfileTest(unittest.TestCase):
                     "name": "BUTH Medical Campus",
                     "type": "hospital",
                     "country": "Nigeria",
-                    "modules": ["reception", "records", "consultations", "pharmacy", "reports"],
+                    "modules": ["reception", "records", "consultations", "lab", "pharmacy", "reports"],
                 }, headers=headers)
                 self.assertEqual(facility.status_code, 200, facility.text)
                 self.assertEqual(facility.json()["hospital_type"], "single")
@@ -131,6 +131,38 @@ class DepartmentsPublicProfileTest(unittest.TestCase):
                 visible_general = next(d for d in profile.json()["departments"] if d["id"] == general_id)
                 self.assertTrue(visible_general["is_visible"])
                 self.assertEqual(visible_general["services"][0]["name"], "General Consultation")
+
+                published_test = await client.post(
+                    "/api/v1/laboratory/tests",
+                    json={
+                        "name": "Full Blood Count",
+                        "code": "FBC-PUBLIC",
+                        "price": 8000,
+                        "reference_range": "Sensitive clinical detail",
+                        "is_public": True,
+                        "preparation_instructions": "No special preparation",
+                        "turnaround_hours": 24,
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(published_test.status_code, 201, published_test.text)
+                private_test = await client.post(
+                    "/api/v1/laboratory/tests",
+                    json={"name": "Private Assay", "code": "PRIVATE-ASSAY", "price": 1000},
+                    headers=headers,
+                )
+                self.assertEqual(private_test.status_code, 201, private_test.text)
+
+                public_listing = await client.get("/api/v1/public/facilities/buth-medical-campus")
+                self.assertEqual(public_listing.status_code, 200, public_listing.text)
+                public_data = public_listing.json()
+                self.assertEqual(len(public_data["diagnostic_services"]), 1)
+                self.assertEqual(public_data["diagnostic_services"][0]["name"], "Full Blood Count")
+                self.assertNotIn("reference_range", public_data["diagnostic_services"][0])
+                self.assertNotIn("staff_ids", public_data["departments"][0])
+
+                private_listing = await client.get("/api/v1/public/facilities/unknown-facility")
+                self.assertEqual(private_listing.status_code, 404)
 
                 patient = await client.post(
                     "/api/v1/patients",

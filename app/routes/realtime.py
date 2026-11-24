@@ -20,6 +20,7 @@ from app.services.realtime_service import (
     public_realtime_event,
     realtime_broker,
 )
+from app.utils.tenant_urls import is_valid_canonical_subdomain
 from app.utils.dependencies import get_current_user
 
 router = APIRouter(prefix="/realtime", tags=["realtime"])
@@ -84,8 +85,36 @@ def _origin_value_allowed(origin: str | None) -> bool:
     ):
         return False
 
+    try:
+        if parsed.port is not None:
+            return False
+    except ValueError:
+        return False
+
     normalized = f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
-    return normalized in _allowed_websocket_origins()
+    if normalized in _allowed_websocket_origins():
+        return True
+
+    tenant_base_domain = os.getenv("TENANT_BASE_DOMAIN", "").strip().lower().rstrip(".")
+    if parsed.scheme != "https" or not tenant_base_domain:
+        return False
+    suffix = f".{tenant_base_domain}"
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    if not hostname.endswith(suffix):
+        return False
+    subdomain = hostname[:-len(suffix)]
+    return is_valid_canonical_subdomain(subdomain)
+
+
+def _origin_matches_facility(origin: str | None, facility: Facility) -> bool:
+    tenant_base_domain = os.getenv("TENANT_BASE_DOMAIN", "").strip().lower().rstrip(".")
+    if not origin or not tenant_base_domain:
+        return True
+    hostname = (urlparse(origin).hostname or "").lower().rstrip(".")
+    suffix = f".{tenant_base_domain}"
+    if not hostname.endswith(suffix):
+        return True
+    return hostname[:-len(suffix)] == facility.canonical_subdomain
 
 
 def _connection_limit(name: str, default: int) -> int:
@@ -170,6 +199,8 @@ def _authenticate_websocket_user(websocket: WebSocket) -> User | None:
             .first()
         )
         if not facility:
+            return None
+        if not _origin_matches_facility(websocket.headers.get("origin"), facility):
             return None
         if ticket and (
             str(user.facility_id) != str(payload.get("tid"))

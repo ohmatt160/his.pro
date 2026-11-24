@@ -15,6 +15,7 @@ from app.routes.realtime import (
     _connections_by_facility,
     _connections_by_user,
     _origin_value_allowed,
+    _origin_matches_facility,
     _try_register_connection,
     _unregister_connection,
 )
@@ -117,6 +118,34 @@ class RealtimeIsolationTest(unittest.TestCase):
                 os.environ.pop("APP_ENV", None)
             else:
                 os.environ["APP_ENV"] = previous_env
+
+    def test_tenant_domain_websocket_origin_is_validated_as_one_canonical_label(self):
+        previous = os.environ.get("TENANT_BASE_DOMAIN")
+        previous_env = os.environ.get("APP_ENV")
+        previous_origins = os.environ.get("ALLOWED_ORIGINS")
+        try:
+            os.environ["APP_ENV"] = "production"
+            os.environ["ALLOWED_ORIGINS"] = "https://his-pro.com"
+            os.environ["TENANT_BASE_DOMAIN"] = "his-pro.com"
+            self.assertTrue(_origin_value_allowed("https://sunrise.his-pro.com"))
+            self.assertFalse(_origin_value_allowed("https://api.his-pro.com"))
+            self.assertFalse(_origin_value_allowed("https://sunrise.other.com"))
+            self.assertFalse(_origin_value_allowed("https://sunrise.nested.his-pro.com"))
+            self.assertFalse(_origin_value_allowed("https://sunrise.his-pro.com:443"))
+            facility = SimpleNamespace(canonical_subdomain="sunrise")
+            self.assertTrue(_origin_matches_facility("https://sunrise.his-pro.com", facility))
+            self.assertFalse(_origin_matches_facility("https://another.his-pro.com", facility))
+            self.assertTrue(_origin_matches_facility("https://his-pro.com", facility))
+        finally:
+            for key, value in (
+                ("TENANT_BASE_DOMAIN", previous),
+                ("APP_ENV", previous_env),
+                ("ALLOWED_ORIGINS", previous_origins),
+            ):
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
     def test_staging_websocket_origins_require_explicit_configuration(self):
         previous_origins = os.environ.get("ALLOWED_ORIGINS")

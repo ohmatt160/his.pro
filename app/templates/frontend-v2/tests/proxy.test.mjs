@@ -65,6 +65,8 @@ test("forwards CSRF, idempotency, onboarding, cookies, and user authorization sa
           cookie: "hispro_refresh_token=refresh; hispro_csrf_token=csrf-token",
           host: "his-pro.vercel.app",
           "idempotency-key": "write-once-123",
+          origin: "https://his-pro.vercel.app",
+          referer: "https://his-pro.vercel.app/login",
           "x-csrf-token": "csrf-token",
           "x-not-allowed": "must-not-cross-proxy",
           "x-onboarding-token": "onboarding-secret",
@@ -80,6 +82,8 @@ test("forwards CSRF, idempotency, onboarding, cookies, and user authorization sa
     assert.equal(headers.get("x-hispro-authorization"), "Bearer user-access-token");
     assert.equal(headers.get("x-csrf-token"), "csrf-token");
     assert.equal(headers.get("idempotency-key"), "write-once-123");
+    assert.equal(headers.get("origin"), "https://his-pro.vercel.app");
+    assert.equal(headers.get("referer"), "https://his-pro.vercel.app/login");
     assert.equal(headers.get("x-onboarding-token"), "onboarding-secret");
     assert.equal(
       headers.get("cookie"),

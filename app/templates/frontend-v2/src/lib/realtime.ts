@@ -23,9 +23,42 @@ export const getRealtimeWebSocketUrl = () => {
 
   try {
     const socketUrl = new URL(configuredUrl);
-    if (socketUrl.protocol !== "wss:" && socketUrl.protocol !== "ws:") return null;
+    if (socketUrl.protocol !== "wss:") return null;
     if (socketUrl.username || socketUrl.password || socketUrl.search || socketUrl.hash) return null;
+    if (socketUrl.host === window.location.host) return null;
     socketUrl.pathname = `${socketUrl.pathname.replace(/\/+$/, "")}/realtime/ws`;
+    return socketUrl.toString();
+  } catch {
+    return null;
+  }
+};
+
+export const resolveRealtimeWebSocketUrl = async (): Promise<string | null> => {
+  const configuredUrl = getRealtimeWebSocketUrl();
+  if (configuredUrl) return configuredUrl;
+
+  try {
+    const response = await fetch("/api/realtime-config", {
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+    if (!response.ok) return null;
+    const payload = (await response.json()) as { url?: unknown };
+    if (typeof payload.url !== "string") return null;
+
+    const socketUrl = new URL(payload.url);
+    if (
+      socketUrl.protocol !== "wss:" ||
+      socketUrl.username ||
+      socketUrl.password ||
+      socketUrl.search ||
+      socketUrl.hash ||
+      socketUrl.host === window.location.host ||
+      !socketUrl.pathname.endsWith("/api/v1/realtime/ws")
+    ) {
+      return null;
+    }
     return socketUrl.toString();
   } catch {
     return null;

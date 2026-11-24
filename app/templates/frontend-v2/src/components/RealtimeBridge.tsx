@@ -4,8 +4,8 @@ import { useAuth } from "@/context/AuthContext";
 import { apiClient } from "@/api/client";
 import {
   dispatchRealtimeEvent,
-  getRealtimeWebSocketUrl,
   invalidateRealtimeQueries,
+  resolveRealtimeWebSocketUrl,
   realtimeEventMatchesUserScope,
   type RealtimeEvent,
 } from "@/lib/realtime";
@@ -45,7 +45,7 @@ const RealtimeBridge = () => {
 
     async function connect() {
       clearReconnect();
-      const socketUrl = getRealtimeWebSocketUrl();
+      const socketUrl = await resolveRealtimeWebSocketUrl();
       if (!socketUrl) return;
 
       let ticket: string;
