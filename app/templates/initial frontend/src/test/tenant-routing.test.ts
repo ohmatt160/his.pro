@@ -67,6 +67,22 @@ describe("tenant URL routing", () => {
     );
   });
 
+  it("infers the staging tenant base from the configured public origin", () => {
+    vi.stubEnv("VITE_PUBLIC_APP_ORIGIN", "https://staging.his-pro.com");
+
+    expect(getTenantBaseDomain()).toBe("staging.his-pro.com");
+    expect(getCanonicalSubdomainFromHostname("staging.his-pro.com")).toBe("");
+    expect(getCanonicalSubdomainFromHostname("new.staging.his-pro.com")).toBe(
+      "new"
+    );
+    expect(
+      getCanonicalSubdomainFromHostname("nested.new.staging.his-pro.com")
+    ).toBe("");
+    expect(getCanonicalTenantUrl("new")).toBe(
+      "https://new.staging.his-pro.com/login"
+    );
+  });
+
   it.each([
     ["/sunrise-medical", "/login"],
     ["/sunrise-medical/login", "/login"],

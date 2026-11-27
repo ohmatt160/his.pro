@@ -26,47 +26,60 @@ const isValidTenantBaseDomain = (value: string) => {
   );
 };
 
-export const getTenantBaseDomain = () => {
+const getConfiguredPublicAppOrigin = () => {
   const configured =
-    import.meta.env.VITE_RESOLVED_TENANT_BASE_DOMAIN ||
-    import.meta.env.VITE_TENANT_BASE_DOMAIN ||
+    import.meta.env.VITE_RESOLVED_PUBLIC_APP_ORIGIN ||
+    import.meta.env.VITE_PUBLIC_APP_ORIGIN ||
     "";
   if (!configured) {
     return "";
   }
 
-  const normalized = normalizeHostname(configured);
-  if (!isValidTenantBaseDomain(normalized)) {
-    throw new Error("The configured tenant base domain is invalid.");
+  try {
+    const url = new URL(configured);
+    const localHttp =
+      url.protocol === "http:" &&
+      (url.hostname === "localhost" || url.hostname === "127.0.0.1");
+    if (
+      (url.protocol !== "https:" && !localHttp) ||
+      url.username ||
+      url.password ||
+      (url.pathname !== "/" && url.pathname !== "") ||
+      url.search ||
+      url.hash
+    ) {
+      throw new Error();
+    }
+    return url.origin;
+  } catch {
+    throw new Error("The configured public app origin is invalid.");
   }
-  return normalized;
+};
+
+export const getTenantBaseDomain = () => {
+  const configured =
+    import.meta.env.VITE_RESOLVED_TENANT_BASE_DOMAIN ||
+    import.meta.env.VITE_TENANT_BASE_DOMAIN ||
+    "";
+  if (configured) {
+    const normalized = normalizeHostname(configured);
+    if (!isValidTenantBaseDomain(normalized)) {
+      throw new Error("The configured tenant base domain is invalid.");
+    }
+    return normalized;
+  }
+
+  const publicOrigin = getConfiguredPublicAppOrigin();
+  const inferred = publicOrigin
+    ? normalizeHostname(new URL(publicOrigin).hostname)
+    : "";
+  return isValidTenantBaseDomain(inferred) ? inferred : "";
 };
 
 export const getPublicAppOrigin = () => {
-  const configured =
-    import.meta.env.VITE_RESOLVED_PUBLIC_APP_ORIGIN ||
-    import.meta.env.VITE_PUBLIC_APP_ORIGIN ||
-    "";
+  const configured = getConfiguredPublicAppOrigin();
   if (configured) {
-    try {
-      const url = new URL(configured);
-      const localHttp =
-        url.protocol === "http:" &&
-        (url.hostname === "localhost" || url.hostname === "127.0.0.1");
-      if (
-        (url.protocol !== "https:" && !localHttp) ||
-        url.username ||
-        url.password ||
-        (url.pathname !== "/" && url.pathname !== "") ||
-        url.search ||
-        url.hash
-      ) {
-        throw new Error();
-      }
-      return url.origin;
-    } catch {
-      throw new Error("The configured public app origin is invalid.");
-    }
+    return configured;
   }
 
   const tenantBaseDomain = getTenantBaseDomain();
@@ -95,14 +108,36 @@ export const getCanonicalSubdomainFromHostname = (
   if (!isValidTenantBaseDomain(normalizedBaseDomain)) {
     return "";
   }
-  const suffix = `.${normalizedBaseDomain}`;
-
-  if (!normalizedHostname.endsWith(suffix)) {
+  const publicAppOrigin = getConfiguredPublicAppOrigin();
+  if (
+    publicAppOrigin &&
+    normalizedHostname === normalizeHostname(new URL(publicAppOrigin).hostname)
+  ) {
     return "";
   }
+  const suffix = `.${normalizedBaseDomain}`;
 
-  const subdomain = normalizedHostname.slice(0, -suffix.length);
-  return isValidCanonicalSubdomain(subdomain) ? subdomain : "";
+  if (normalizedHostname.endsWith(suffix)) {
+    const subdomain = normalizedHostname.slice(0, -suffix.length);
+    if (isValidCanonicalSubdomain(subdomain)) {
+      return subdomain;
+    }
+  }
+
+  if (publicAppOrigin) {
+    const publicHostname = normalizeHostname(new URL(publicAppOrigin).hostname);
+    if (
+      publicHostname.endsWith(suffix) &&
+      normalizedHostname.endsWith(`.${publicHostname}`)
+    ) {
+      const subdomain = normalizedHostname.slice(0, -`.${publicHostname}`.length);
+      if (isValidCanonicalSubdomain(subdomain)) {
+        return subdomain;
+      }
+    }
+  }
+
+  return "";
 };
 
 export const isCanonicalTenantHost = () =>
