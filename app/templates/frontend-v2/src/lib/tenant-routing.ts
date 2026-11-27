@@ -95,6 +95,13 @@ export const getCanonicalSubdomainFromHostname = (
   if (!isValidTenantBaseDomain(normalizedBaseDomain)) {
     return "";
   }
+  const publicAppOrigin = getPublicAppOrigin();
+  if (
+    publicAppOrigin &&
+    normalizedHostname === normalizeHostname(new URL(publicAppOrigin).hostname)
+  ) {
+    return "";
+  }
   const suffix = `.${normalizedBaseDomain}`;
 
   if (!normalizedHostname.endsWith(suffix)) {

@@ -107,6 +107,23 @@ def _origin_value_allowed(origin: str | None) -> bool:
 
 
 def _origin_matches_facility(origin: str | None, facility: Facility) -> bool:
+    public_app_origin = os.getenv("PUBLIC_APP_ORIGIN", "").strip().rstrip("/")
+    if public_app_origin and origin:
+        try:
+            public_origin = urlparse(public_app_origin)
+            request_origin = urlparse(origin)
+            if (
+                public_origin.scheme == request_origin.scheme
+                and (public_origin.hostname or "").lower().rstrip(".")
+                == (request_origin.hostname or "").lower().rstrip(".")
+                and public_origin.port == request_origin.port
+                and public_origin.path in {"", "/"}
+                and not public_origin.query
+                and not public_origin.fragment
+            ):
+                return True
+        except ValueError:
+            pass
     tenant_base_domain = os.getenv("TENANT_BASE_DOMAIN", "").strip().lower().rstrip(".")
     if not origin or not tenant_base_domain:
         return True

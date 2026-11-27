@@ -147,6 +147,31 @@ class RealtimeIsolationTest(unittest.TestCase):
                 else:
                     os.environ[key] = value
 
+    def test_generic_staging_app_origin_is_not_bound_to_a_tenant_subdomain(self):
+        keys = ("TENANT_BASE_DOMAIN", "PUBLIC_APP_ORIGIN", "ALLOWED_ORIGINS", "APP_ENV")
+        previous = {key: os.environ.get(key) for key in keys}
+        try:
+            os.environ["APP_ENV"] = "staging"
+            os.environ["TENANT_BASE_DOMAIN"] = "his-pro.com"
+            os.environ["PUBLIC_APP_ORIGIN"] = "https://staging.his-pro.com"
+            os.environ["ALLOWED_ORIGINS"] = "https://staging.his-pro.com"
+            facility = SimpleNamespace(canonical_subdomain="new")
+
+            self.assertTrue(_origin_value_allowed("https://staging.his-pro.com"))
+            self.assertTrue(_origin_matches_facility("https://staging.his-pro.com", facility))
+            self.assertTrue(_origin_matches_facility("https://new.his-pro.com", facility))
+            self.assertFalse(_origin_matches_facility("https://other.his-pro.com", facility))
+            os.environ["TENANT_BASE_DOMAIN"] = "staging.his-pro.com"
+            self.assertTrue(_origin_value_allowed("https://new.staging.his-pro.com"))
+            self.assertTrue(_origin_matches_facility("https://new.staging.his-pro.com", facility))
+            self.assertFalse(_origin_matches_facility("https://other.staging.his-pro.com", facility))
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
     def test_staging_websocket_origins_require_explicit_configuration(self):
         previous_origins = os.environ.get("ALLOWED_ORIGINS")
         previous_env = os.environ.get("APP_ENV")

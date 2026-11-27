@@ -43,6 +43,24 @@ For a frontend served by this same Space, include
 `https://ohmatt160-his-pro-staging.hf.space` in `ALLOWED_ORIGINS`. Add Vercel or
 custom frontend origins only when they are actually used.
 
+## Custom Staging Tenant Hosts
+
+When the V2 Vercel project uses `https://staging.his-pro.com` as its generic
+staging origin, configure both the Vercel build environment and this Space with
+`TENANT_BASE_DOMAIN=staging.his-pro.com`. Set `PUBLIC_APP_ORIGIN` and
+`FRONTEND_URL` to `https://staging.his-pro.com`, and include that exact origin in
+`ALLOWED_ORIGINS`. Facility URLs then use
+`https://<canonical-subdomain>.staging.his-pro.com/login`; the generic staging
+origin remains available for path-based compatibility URLs such as
+`/new/login`.
+
+The existing `staging.his-pro.com` DNS record only routes that exact host. The
+Vercel project must also have `*.staging.his-pro.com` configured, and wildcard
+DNS/TLS must be active before tenant subdomains resolve. Vercel requires its
+nameserver configuration for wildcard domains; use the exact records and
+verification state shown in the Vercel project domain settings. Keep production
+tenant domains on the production Vercel project and backend.
+
 ## Required Space Secrets
 
 Configure these as **Secrets**, never Variables and never committed files:

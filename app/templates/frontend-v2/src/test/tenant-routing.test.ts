@@ -31,6 +31,20 @@ describe("tenant URL routing", () => {
     ).toBe("");
   });
 
+  it("keeps the configured staging app origin generic while resolving tenant hosts", () => {
+    vi.stubEnv("VITE_TENANT_BASE_DOMAIN", "his-pro.com");
+    vi.stubEnv("VITE_PUBLIC_APP_ORIGIN", "https://staging.his-pro.com");
+
+    expect(getCanonicalSubdomainFromHostname("staging.his-pro.com")).toBe("");
+    expect(getCanonicalSubdomainFromHostname("new.his-pro.com")).toBe("new");
+    expect(
+      getCanonicalSubdomainFromHostname("staging.his-pro.com", "staging.his-pro.com")
+    ).toBe("");
+    expect(
+      getCanonicalSubdomainFromHostname("new.staging.his-pro.com", "staging.his-pro.com")
+    ).toBe("new");
+  });
+
   it("rejects reserved and malformed subdomains", () => {
     expect(isValidCanonicalSubdomain("sunrise-medical")).toBe(true);
     expect(isValidCanonicalSubdomain("api")).toBe(false);
