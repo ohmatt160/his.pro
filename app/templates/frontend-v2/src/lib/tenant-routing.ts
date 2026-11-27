@@ -104,12 +104,31 @@ export const getCanonicalSubdomainFromHostname = (
   }
   const suffix = `.${normalizedBaseDomain}`;
 
-  if (!normalizedHostname.endsWith(suffix)) {
-    return "";
+  if (normalizedHostname.endsWith(suffix)) {
+    const subdomain = normalizedHostname.slice(0, -suffix.length);
+    if (isValidCanonicalSubdomain(subdomain)) {
+      return subdomain;
+    }
   }
 
-  const subdomain = normalizedHostname.slice(0, -suffix.length);
-  return isValidCanonicalSubdomain(subdomain) ? subdomain : "";
+  // A staging deployment may use the parent production domain as its tenant
+  // base while exposing the app itself on staging.<domain>. In that case,
+  // resolve exactly one tenant label above the configured public app host.
+  if (publicAppOrigin) {
+    const publicHostname = normalizeHostname(new URL(publicAppOrigin).hostname);
+    const publicSuffix = `.${normalizedBaseDomain}`;
+    if (
+      publicHostname.endsWith(publicSuffix) &&
+      normalizedHostname.endsWith(`.${publicHostname}`)
+    ) {
+      const subdomain = normalizedHostname.slice(0, -`.${publicHostname}`.length);
+      if (isValidCanonicalSubdomain(subdomain)) {
+        return subdomain;
+      }
+    }
+  }
+
+  return "";
 };
 
 export const isCanonicalTenantHost = () =>

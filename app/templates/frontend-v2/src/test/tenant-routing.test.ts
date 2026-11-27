@@ -38,6 +38,12 @@ describe("tenant URL routing", () => {
     expect(getCanonicalSubdomainFromHostname("staging.his-pro.com")).toBe("");
     expect(getCanonicalSubdomainFromHostname("new.his-pro.com")).toBe("new");
     expect(
+      getCanonicalSubdomainFromHostname("new.staging.his-pro.com")
+    ).toBe("new");
+    expect(
+      getCanonicalSubdomainFromHostname("another.new.staging.his-pro.com")
+    ).toBe("");
+    expect(
       getCanonicalSubdomainFromHostname("staging.his-pro.com", "staging.his-pro.com")
     ).toBe("");
     expect(
