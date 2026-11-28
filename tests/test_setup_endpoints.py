@@ -66,7 +66,7 @@ class SetupEndpointTest(unittest.TestCase):
                 "country": "Nigeria",
                 "phone": "+234 800 000 0000",
                 "email": "admin@sunrise.example.com",
-                "modules": ["reception", "records"],
+                "modules": ["reception", "records", "consultations", "radiology"],
                 "settings": {
                     "administrator": {
                         "fullName": "Dr. Amina Yusuf",
@@ -102,7 +102,7 @@ class SetupEndpointTest(unittest.TestCase):
             self.assertEqual(cold_workspace_lookup.status_code, 200, cold_workspace_lookup.text)
             self.assertEqual(cold_workspace_lookup.json()["slug"], "sunrise-medical-centre")
             self.assertEqual(cold_workspace_lookup.json()["tenant_id"], facility_id)
-            self.assertEqual(cold_workspace_lookup.json()["modules"], ["reception", "records"])
+            self.assertEqual(cold_workspace_lookup.json()["modules"], ["reception", "records", "consultations", "radiology"])
 
             public_workspace_lookup = await client.get(
                 "/api/v1/facilities/workspace/sunrise-medical-centre",
@@ -110,7 +110,7 @@ class SetupEndpointTest(unittest.TestCase):
 
             self.assertEqual(public_workspace_lookup.status_code, 200, public_workspace_lookup.text)
             self.assertEqual(public_workspace_lookup.json()["slug"], "sunrise-medical-centre")
-            self.assertEqual(public_workspace_lookup.json()["modules"], ["reception", "records"])
+            self.assertEqual(public_workspace_lookup.json()["modules"], ["reception", "records", "consultations", "radiology"])
             self.assertNotIn("tenant_id", public_workspace_lookup.json())
             self.assertNotIn("settings", public_workspace_lookup.json())
             self.assertNotIn("departments", public_workspace_lookup.json())
@@ -449,6 +449,14 @@ class SetupEndpointTest(unittest.TestCase):
             self.assertEqual(doctor_create.status_code, 201, doctor_create.text)
             self.assertEqual(doctor_create.json()["loginId"], "sunrise-medical-centre-DOC-001")
             self.assertEqual(doctor_create.json()["role"], "doctor")
+            doctor_login = await client.post(
+                "/api/v1/auth/login?facility_slug=sunrise-medical-centre",
+                json={
+                    "username": doctor_create.json()["loginId"],
+                    "password": doctor_create.json()["temporaryPassword"],
+                },
+            )
+            self.assertEqual(doctor_login.status_code, 200, doctor_login.text)
 
             billing_staff_create = await client.post(
                 "/api/v1/facilities/sunrise-medical-centre/staff",
@@ -1597,6 +1605,14 @@ class SetupEndpointTest(unittest.TestCase):
 
             self.assertEqual(lab_result_create.status_code, 201, lab_result_create.text)
             self.assertEqual(lab_result_create.json()["value"], "13.4")
+            self.assertEqual(lab_result_create.json()["status"], "DRAFT")
+
+            lab_result_release = await client.post(
+                f"/api/v1/laboratory/results/{lab_order_create.json()['id']}/release",
+                headers={"Authorization": f"Bearer {doctor_login.json()['access_token']}"},
+            )
+            self.assertEqual(lab_result_release.status_code, 200, lab_result_release.text)
+            self.assertEqual(lab_result_release.json()["status"], "RELEASED")
 
             lab_result_lookup = await client.get(
                 f"/api/v1/laboratory/results/{lab_order_create.json()['id']}",
@@ -1698,6 +1714,18 @@ class SetupEndpointTest(unittest.TestCase):
             self.assertEqual(radiology_update.status_code, 200, radiology_update.text)
             self.assertEqual(radiology_update.json()["status"], "ordered")
 
+            completion_bypass = await client.put(
+                f"/api/v1/radiology/{radiology_create.json()['id']}",
+                json={"status": "completed"},
+                headers={"Authorization": f"Bearer {email_login.json()['access_token']}"},
+            )
+            self.assertEqual(completion_bypass.status_code, 409, completion_bypass.text)
+
+            notifications_before_report = await client.get(
+                f"/api/v1/patient-notifications?patient_id={patient_create.json()['id']}&notification_type=radiology_report_ready",
+                headers={"Authorization": f"Bearer {email_login.json()['access_token']}"},
+            )
+
             radiology_report = await client.put(
                 f"/api/v1/radiology/{radiology_create.json()['id']}/report",
                 json={"report": "No acute cardiopulmonary abnormality."},
@@ -1705,11 +1733,73 @@ class SetupEndpointTest(unittest.TestCase):
             )
 
             self.assertEqual(radiology_report.status_code, 200, radiology_report.text)
-            self.assertEqual(radiology_report.json()["status"], "completed")
+            self.assertEqual(radiology_report.json()["status"], "ordered")
+            self.assertEqual(radiology_report.json()["report_status"], "DRAFT")
             self.assertEqual(
                 radiology_report.json()["report"],
                 "No acute cardiopulmonary abnormality.",
             )
+
+            same_author_release = await client.post(
+                f"/api/v1/radiology/{radiology_create.json()['id']}/report/release",
+                json={},
+                headers={"Authorization": f"Bearer {email_login.json()['access_token']}"},
+            )
+            self.assertEqual(same_author_release.status_code, 403, same_author_release.text)
+
+            reviewer_staff = await client.post(
+                "/api/v1/facilities/sunrise-medical-centre/staff",
+                json={
+                    "fullName": "Independent Radiology Reviewer",
+                    "role": "doctor",
+                    "department": "Consultations",
+                    "email": "radiology-reviewer@sunrise.example.com",
+                    "password": "ReviewerSecure2026",
+                    "createdBy": "sunrise-medical-centre-admin",
+                },
+                headers={"Authorization": f"Bearer {email_login.json()['access_token']}"},
+            )
+            self.assertEqual(reviewer_staff.status_code, 201, reviewer_staff.text)
+            reviewer_login = await client.post(
+                "/api/v1/auth/login?facility_slug=sunrise-medical-centre",
+                json={"username": "radiology-reviewer@sunrise.example.com", "password": "ReviewerSecure2026"},
+            )
+            self.assertEqual(reviewer_login.status_code, 200, reviewer_login.text)
+            released_report = await client.post(
+                f"/api/v1/radiology/{radiology_create.json()['id']}/report/release",
+                json={},
+                headers={"Authorization": f"Bearer {reviewer_login.json()['access_token']}"},
+            )
+            self.assertEqual(released_report.status_code, 200, released_report.text)
+            self.assertEqual(released_report.json()["status"], "completed")
+            self.assertEqual(released_report.json()["report_status"], "RELEASED")
+            self.assertEqual(released_report.json()["report_revision_number"], 1)
+
+            missing_amendment_reason = await client.put(
+                f"/api/v1/radiology/{radiology_create.json()['id']}/report",
+                json={"report": "Amended report without rationale."},
+                headers={"Authorization": f"Bearer {email_login.json()['access_token']}"},
+            )
+            self.assertEqual(missing_amendment_reason.status_code, 422, missing_amendment_reason.text)
+
+            amended_report = await client.put(
+                f"/api/v1/radiology/{radiology_create.json()['id']}/report",
+                json={
+                    "report": "No acute cardiopulmonary abnormality. Heart size is normal.",
+                    "amendment_reason": "Additional image review clarified the original interpretation.",
+                },
+                headers={"Authorization": f"Bearer {email_login.json()['access_token']}"},
+            )
+            self.assertEqual(amended_report.status_code, 200, amended_report.text)
+            self.assertEqual(amended_report.json()["report_status"], "DRAFT")
+
+            released_amendment = await client.post(
+                f"/api/v1/radiology/{radiology_create.json()['id']}/report/release",
+                json={},
+                headers={"Authorization": f"Bearer {reviewer_login.json()['access_token']}"},
+            )
+            self.assertEqual(released_amendment.status_code, 200, released_amendment.text)
+            self.assertEqual(released_amendment.json()["report_revision_number"], 2)
 
             radiology_notifications = await client.get(
                 f"/api/v1/patient-notifications?patient_id={patient_create.json()['id']}&notification_type=radiology_report_ready",
@@ -1717,7 +1807,28 @@ class SetupEndpointTest(unittest.TestCase):
             )
 
             self.assertEqual(radiology_notifications.status_code, 200, radiology_notifications.text)
+            self.assertEqual(notifications_before_report.status_code, 200, notifications_before_report.text)
+            self.assertGreater(
+                len(radiology_notifications.json()),
+                len(notifications_before_report.json()),
+            )
             self.assertGreaterEqual(len(radiology_notifications.json()), 2)
+
+            report_history = await client.get(
+                f"/api/v1/radiology/{radiology_create.json()['id']}/report/revisions",
+                headers={"Authorization": f"Bearer {reviewer_login.json()['access_token']}"},
+            )
+            self.assertEqual(report_history.status_code, 200, report_history.text)
+            self.assertEqual(len(report_history.json()), 2)
+            self.assertEqual(report_history.json()[0]["revision_number"], 2)
+            self.assertEqual(
+                report_history.json()[1]["report"],
+                "No acute cardiopulmonary abnormality.",
+            )
+            self.assertEqual(
+                report_history.json()[0]["amendment_reason"],
+                "Additional image review clarified the original interpretation.",
+            )
 
             radiology_workflow = await client.get(
                 f"/api/v1/order-workflow?order_id={radiology_create.json()['id']}",
@@ -1985,7 +2096,7 @@ class SetupEndpointTest(unittest.TestCase):
 
             inventory_stock_update = await client.put(
                 f"/api/v1/inventory/{inventory_item_create.json()['id']}/stock",
-                json={"adjustment_type": "addition", "current_stock": 10},
+                json={"adjustment_type": "addition", "current_stock": 10, "reason": "Receiving delivery"},
                 headers={
                     "Authorization": f"Bearer {email_login.json()['access_token']}",
                     "Idempotency-Key": "test:setup:inventory-stock-update",
@@ -1998,7 +2109,7 @@ class SetupEndpointTest(unittest.TestCase):
 
             inventory_stock_replay = await client.put(
                 f"/api/v1/inventory/{inventory_item_create.json()['id']}/stock",
-                json={"adjustment_type": "addition", "current_stock": 10},
+                json={"adjustment_type": "addition", "current_stock": 10, "reason": "Receiving delivery"},
                 headers={
                     "Authorization": f"Bearer {email_login.json()['access_token']}",
                     "Idempotency-Key": "test:setup:inventory-stock-update",
@@ -2006,6 +2117,15 @@ class SetupEndpointTest(unittest.TestCase):
             )
             self.assertEqual(inventory_stock_replay.status_code, 200, inventory_stock_replay.text)
             self.assertEqual(inventory_stock_replay.json()["current_stock"], 18)
+
+            inventory_movements = await client.get(
+                f"/api/v1/inventory/movements?inventory_id={inventory_item_create.json()['id']}",
+                headers={"Authorization": f"Bearer {email_login.json()['access_token']}"},
+            )
+            self.assertEqual(inventory_movements.status_code, 200, inventory_movements.text)
+            self.assertEqual(len(inventory_movements.json()), 2)
+            self.assertEqual(inventory_movements.json()[0]["quantity_after"], 18)
+            self.assertEqual(inventory_movements.json()[0]["reason"], "Receiving delivery")
 
             supplier_deactivate = await client.delete(
                 f"/api/v1/suppliers/{supplier_create.json()['id']}",

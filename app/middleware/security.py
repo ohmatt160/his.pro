@@ -92,6 +92,7 @@ class CSRFMiddleware(BaseHTTPMiddleware):
             "/api/v1/auth/register",
             "/api/v1/auth/ensure",
             "/api/v1/auth/onboard",
+            "/api/v1/billing/flutterwave/webhook",
         ])
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:

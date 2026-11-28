@@ -82,7 +82,7 @@ class LabOrder(BaseModel):
     # Relationships
     results = relationship('LabResult', backref='order', lazy=True, cascade='all, delete-orphan')
 
-    STATUSES = ['AWAITING_PAYMENT', 'PENDING', 'COLLECTED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED']
+    STATUSES = ['AWAITING_PAYMENT', 'PENDING', 'COLLECTED', 'IN_PROGRESS', 'RESULT_REVIEW', 'COMPLETED', 'CANCELLED']
     PRIORITIES = ['ROUTINE', 'URGENT', 'EMERGENCY']
 
     def to_dict(self):
@@ -108,9 +108,40 @@ class LabResult(BaseModel):
     is_abnormal = Column(Boolean, default=False)
     notes = Column(Text)
     result_date = Column(DateTime)
+    status = Column(String(24), nullable=False, default="RELEASED", server_default="RELEASED")
+    entered_by_user_id = Column(String(36), ForeignKey('users.id'), nullable=True)
+    reviewed_by_user_id = Column(String(36), ForeignKey('users.id'), nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    released_at = Column(DateTime, nullable=True)
+    revision_number = Column(Integer, nullable=False, default=1, server_default="1")
+    amendment_reason = Column(Text, nullable=True)
+
+    STATUSES = ["DRAFT", "RELEASED", "AMENDED"]
 
     def to_dict(self):
         data = super().to_dict()
         if self.result_date:
             data['result_date'] = self.result_date.isoformat()
         return data
+
+
+class LabResultRevision(BaseModel):
+    """Append-only snapshots of results that have been released to care teams."""
+    __tablename__ = 'lab_result_revisions'
+    __table_args__ = (
+        Index('uq_lab_result_revisions_version', 'result_id', 'revision_number', unique=True),
+        Index('idx_lab_result_revisions_tenant_result', 'facility_slug', 'result_id'),
+    )
+
+    result_id = Column(String(36), ForeignKey('lab_results.id'), nullable=False)
+    order_id = Column(String(36), ForeignKey('lab_orders.id'), nullable=False)
+    facility_id = Column(String(36), ForeignKey('facilities.id'), nullable=False)
+    facility_slug = Column(String(100), ForeignKey('facilities.slug'), nullable=False)
+    revision_number = Column(Integer, nullable=False)
+    value = Column(String(100))
+    is_abnormal = Column(Boolean, nullable=False, default=False)
+    notes = Column(Text)
+    amendment_reason = Column(Text)
+    entered_by_user_id = Column(String(36), ForeignKey('users.id'), nullable=True)
+    released_by_user_id = Column(String(36), ForeignKey('users.id'), nullable=True)
+    released_at = Column(DateTime, nullable=False)

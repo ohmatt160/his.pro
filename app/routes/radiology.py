@@ -25,6 +25,10 @@ from app.utils.idempotency import IdempotencyConflictError
 from app.models.user import User
 from app.models.patient import Patient
 from app.models.radiology import Radiology
+from app.models.radiology import RadiologyReportRevision
+from app.models.base_model import utc_now
+from app.models.facility import Facility
+from app.services.audit_log_service import AuditLogService
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/radiology", tags=["radiology"])
@@ -53,6 +57,15 @@ def _radiology_response(order: Radiology) -> RadiologyResponse:
         radiologist_id=str(order.radiologist_id) if order.radiologist_id else None,
         report=order.report,
         report_date=order.report_date.isoformat() if order.report_date else None,
+        report_status=_effective_report_status(order),
+        report_revision_number=max(
+            int(order.report_revision_number or 0),
+            1 if _effective_report_status(order) == "RELEASED" else 0,
+        ),
+        report_entered_by_user_id=str(order.report_entered_by_user_id) if order.report_entered_by_user_id else None,
+        report_reviewed_by_user_id=str(order.report_reviewed_by_user_id) if order.report_reviewed_by_user_id else None,
+        report_reviewed_at=order.report_reviewed_at.isoformat() if order.report_reviewed_at else None,
+        report_amendment_reason=order.report_amendment_reason,
         request_date=order.request_date.isoformat() if order.request_date else "",
         patient_name=_full_name(order.patient),
         requested_by_name=_full_name(order.requester),
@@ -72,6 +85,27 @@ def _publish_radiology_event(event_type: str, order: Radiology) -> None:
     )
 
 
+def _require_radiology_branch_assignment(user: User) -> None:
+    if (user.role or "").upper() == "BRANCH_ADMIN" and not (user.branch_id or user.department_id):
+        raise HTTPException(status_code=403, detail="A branch assignment is required for radiology access")
+
+
+def _effective_report_status(order: Radiology) -> str:
+    value = (order.report_status or "").upper()
+    if value in {"", "NONE"} and (order.report or "").strip():
+        return "RELEASED"
+    return value or "NONE"
+
+
+def _radiology_facility_id(order: Radiology, user: User, db: Session) -> str:
+    facility_id = order.facility_id or user.facility_id or db.query(Facility.id).filter_by(
+        slug=order.facility_slug,
+    ).scalar()
+    if not facility_id:
+        raise HTTPException(status_code=409, detail="Facility context is unavailable for this report")
+    return str(facility_id)
+
+
 @router.get("", response_model=List[RadiologyResponse])
 async def get_radiology_orders(
     page: int = Query(1, ge=1),
@@ -85,6 +119,7 @@ async def get_radiology_orders(
 ):
     """Paginated list of radiology orders"""
     facility_slug = require_facility_slug(current_user)
+    _require_radiology_branch_assignment(current_user)
     query = tenant_query(db_session, Radiology, current_user, branch_id).options(
         joinedload(Radiology.patient),
         joinedload(Radiology.requester),
@@ -223,6 +258,7 @@ async def get_radiology_order(
         joinedload(Radiology.radiologist),
     ).filter_by(id=order_id).first()
     require_tenant_row(order, current_user, "Radiology order not found")
+    _require_radiology_branch_assignment(current_user)
 
     return _radiology_response(order)
 
@@ -241,13 +277,15 @@ async def update_radiology_order(
         joinedload(Radiology.patient),
         joinedload(Radiology.requester),
         joinedload(Radiology.radiologist),
-    ).filter_by(id=order_id).first()
+    ).filter_by(id=order_id).with_for_update().first()
     require_tenant_row(order, current_user, "Radiology order not found")
+    _require_radiology_branch_assignment(current_user)
 
-    previous_status = order.status
     if data.status is not None:
         if data.status not in Radiology.STATUSES:
             raise HTTPException(status_code=400, detail=f"Invalid status. Must be one of: {', '.join(Radiology.STATUSES)}")
+        if data.status == "completed":
+            raise HTTPException(status_code=409, detail="Radiology reports must be completed through independent report release")
         order.status = data.status
 
     if data.radiologist_id is not None:
@@ -266,42 +304,6 @@ async def update_radiology_order(
     db_session.commit()
     _publish_radiology_event("radiology.order_updated", order)
 
-    if order.status == "completed" and previous_status != "completed":
-        OrderWorkflowService.record(
-            facility_slug=facility_slug,
-            patient_id=order.patient_id,
-            order_type="radiology",
-            order_id=order.id,
-            event_type="radiology_report_completed",
-            status=order.status,
-            title="Radiology report completed",
-            message=f"Radiology order completed for {order.modality} {order.body_part}.",
-            actor_id=current_user.id,
-            target_role="DOCTOR",
-            metadata={"modality": order.modality, "body_part": order.body_part},
-        )
-        ClinicalWorkflowService.notify_user(
-            order.requested_by,
-            facility_slug,
-            "info",
-            "Radiology report ready",
-            f"Radiology report is ready for {order.modality} {order.body_part}.",
-        )
-        OrderWorkflowService.record(
-            facility_slug=facility_slug,
-            patient_id=order.patient_id,
-            order_type="radiology",
-            order_id=order.id,
-            event_type="doctor_notified",
-            status="NOTIFIED",
-            title="Doctor notified",
-            message="Ordering clinician was notified that the radiology report is ready.",
-            actor_id=current_user.id,
-            target_role="DOCTOR",
-            metadata={"requested_by": order.requested_by},
-        )
-        db_session.commit()
-
     return _radiology_response(order)
 
 
@@ -319,63 +321,177 @@ async def add_radiology_report(
         joinedload(Radiology.patient),
         joinedload(Radiology.requester),
         joinedload(Radiology.radiologist),
-    ).filter_by(id=order_id).first()
+    ).filter_by(id=order_id).with_for_update().first()
     require_tenant_row(order, current_user, "Radiology order not found")
+    _require_radiology_branch_assignment(current_user)
 
     if not data.report:
         raise HTTPException(status_code=400, detail="Report text is required")
 
-    order.report = Validators.sanitize_string(data.report)
-    order.report_date = datetime.utcnow()
-    order.status = 'completed'
-
-    order.save()
-    patient = db_session.query(Patient).filter_by(id=order.patient_id, facility_slug=facility_slug).first()
-    OrderWorkflowService.record(
+    cleaned_report = Validators.sanitize_string(data.report).strip()
+    if not cleaned_report:
+        raise HTTPException(status_code=422, detail="Report text is required")
+    if order.status == "cancelled":
+        raise HTTPException(status_code=409, detail="A cancelled radiology order cannot receive a report")
+    previous_status = _effective_report_status(order)
+    amendment_reason = Validators.sanitize_string(data.amendment_reason or "").strip()
+    if previous_status == "RELEASED" and not amendment_reason:
+        raise HTTPException(status_code=422, detail="A reason is required when amending a released report")
+    if previous_status == "RELEASED" and order.report:
+        revision_number = max(int(order.report_revision_number or 1), 1)
+        existing_revision = db.query(RadiologyReportRevision.id).filter_by(
+            order_id=order.id, revision_number=revision_number,
+        ).first()
+        if not existing_revision:
+            db.add(RadiologyReportRevision(
+                order_id=order.id,
+                facility_id=_radiology_facility_id(order, current_user, db),
+                facility_slug=facility_slug,
+                revision_number=revision_number,
+                report=order.report,
+                amendment_reason=order.report_amendment_reason,
+                entered_by_user_id=order.report_entered_by_user_id,
+                released_by_user_id=order.report_reviewed_by_user_id,
+                released_at=order.report_reviewed_at or order.report_date or utc_now(),
+            ))
+    order.report = cleaned_report
+    order.report_status = "DRAFT"
+    order.report_entered_by_user_id = str(current_user.id)
+    order.report_reviewed_by_user_id = None
+    order.report_reviewed_at = None
+    order.report_amendment_reason = amendment_reason or order.report_amendment_reason
+    order.status = "ordered"
+    AuditLogService.log_action(
+        user_id=str(current_user.id), action="RADIOLOGY_REPORT_DRAFTED",
+        resource_type="radiology_order", resource_id=order.id,
+        facility_id=_radiology_facility_id(order, current_user, db),
         facility_slug=facility_slug,
-        patient_id=order.patient_id,
-        order_type="radiology",
+        details={"report_status": "DRAFT", "previous_report_status": previous_status},
+        session=db, commit=False, raise_on_error=True,
+    )
+    db.commit()
+    db.refresh(order)
+    _publish_radiology_event("radiology.report_drafted", order)
+    return _radiology_response(order)
+
+
+@router.post("/{order_id}/report/release", response_model=RadiologyResponse)
+async def release_radiology_report(
+    order_id: str,
+    current_user: User = Depends(role_required('ADMIN', 'BRANCH_ADMIN', 'DOCTOR')),
+    db: Session = Depends(get_db),
+):
+    facility_slug = require_facility_slug(current_user)
+    order = db.query(Radiology).options(
+        joinedload(Radiology.patient),
+        joinedload(Radiology.requester),
+        joinedload(Radiology.radiologist),
+    ).filter_by(id=order_id).with_for_update().first()
+    require_tenant_row(order, current_user, "Radiology order not found")
+    _require_radiology_branch_assignment(current_user)
+    if order.report_status != "DRAFT" or not (order.report or "").strip():
+        raise HTTPException(status_code=409, detail="Only a complete draft radiology report can be released")
+    if str(order.report_entered_by_user_id or "") == str(current_user.id):
+        raise HTTPException(status_code=403, detail="A different authorized clinician must review and release this report")
+    now = utc_now()
+    revision_number = int(order.report_revision_number or 0) + 1
+    order.report_status = "RELEASED"
+    order.report_reviewed_by_user_id = str(current_user.id)
+    order.report_reviewed_at = now
+    order.report_revision_number = revision_number
+    order.report_date = now
+    order.status = "completed"
+    facility_id = _radiology_facility_id(order, current_user, db)
+    db.add(RadiologyReportRevision(
         order_id=order.id,
-        event_type="radiology_report_completed",
-        status=order.status,
-        title="Radiology report completed",
-        message=f"Radiology report completed for {order.modality} {order.body_part}.",
-        actor_id=current_user.id,
-        target_role="DOCTOR",
-        metadata={"modality": order.modality, "body_part": order.body_part},
+        facility_id=facility_id,
+        facility_slug=facility_slug,
+        revision_number=revision_number,
+        report=order.report,
+        amendment_reason=order.report_amendment_reason,
+        entered_by_user_id=order.report_entered_by_user_id,
+        released_by_user_id=str(current_user.id),
+        released_at=now,
+    ))
+    AuditLogService.log_action(
+        user_id=str(current_user.id), action="RADIOLOGY_REPORT_RELEASED",
+        resource_type="radiology_order", resource_id=order.id,
+        facility_id=facility_id, facility_slug=facility_slug,
+        details={"revision_number": revision_number},
+        session=db, commit=False, raise_on_error=True,
+    )
+    db.commit()
+    db.refresh(order)
+    patient = order.patient
+    if patient and (
+        patient.facility_slug != facility_slug
+        or (patient.facility_id and str(patient.facility_id) != facility_id)
+    ):
+        patient = None
+    OrderWorkflowService.record(
+        facility_slug=facility_slug, patient_id=order.patient_id,
+        order_type="radiology", order_id=order.id,
+        event_type="radiology_report_completed", status="completed",
+        title="Radiology report released",
+        message=f"Radiology report released for {order.modality} {order.body_part}.",
+        actor_id=current_user.id, target_role="DOCTOR",
+        metadata={"modality": order.modality, "body_part": order.body_part, "revision_number": revision_number},
     )
     if patient:
         PatientNotificationService.create(
-            facility_slug=facility_slug,
-            patient=patient,
+            facility_slug=facility_slug, patient=patient,
             notification_type="radiology_report_ready",
             title="Radiology report ready",
             message="Your radiology report is ready. Please contact your care team for review.",
-            source_type="radiology",
-            source_id=order.id,
-            metadata={"modality": order.modality, "body_part": order.body_part},
+            source_type="radiology", source_id=order.id,
+            metadata={"modality": order.modality, "body_part": order.body_part, "revision_number": revision_number},
         )
     ClinicalWorkflowService.notify_user(
-        order.requested_by,
-        facility_slug,
-        "info",
-        "Radiology report ready",
-        f"Radiology report is ready for {order.modality} {order.body_part}.",
+        order.requested_by, facility_slug, "info", "Radiology report ready",
+        f"A radiology report is ready for order {order.id}",
     )
     OrderWorkflowService.record(
-        facility_slug=facility_slug,
-        patient_id=order.patient_id,
-        order_type="radiology",
-        order_id=order.id,
-        event_type="doctor_notified",
-        status="NOTIFIED",
+        facility_slug=facility_slug, patient_id=order.patient_id,
+        order_type="radiology", order_id=order.id,
+        event_type="doctor_notified", status="NOTIFIED",
         title="Doctor notified",
-        message="Ordering clinician was notified that the radiology report is ready.",
-        actor_id=current_user.id,
-        target_role="DOCTOR",
+        message="Ordering clinician was notified that the radiology report is released.",
+        actor_id=current_user.id, target_role="DOCTOR",
         metadata={"requested_by": order.requested_by},
     )
-    db_session.commit()
-    _publish_radiology_event("radiology.report_updated", order)
-
+    db.commit()
+    _publish_radiology_event("radiology.report_released", order)
     return _radiology_response(order)
+
+
+@router.get("/{order_id}/report/revisions")
+async def get_radiology_report_revisions(
+    order_id: str,
+    current_user: User = Depends(role_required('ADMIN', 'BRANCH_ADMIN', 'DOCTOR', 'RADIOLOGIST')),
+    db: Session = Depends(get_db),
+):
+    order = db.query(Radiology).filter_by(id=order_id).first()
+    require_tenant_row(order, current_user, "Radiology order not found")
+    _require_radiology_branch_assignment(current_user)
+    facility_id = _radiology_facility_id(order, current_user, db)
+    rows = db.query(RadiologyReportRevision).filter_by(
+        order_id=order.id, facility_id=facility_id,
+        facility_slug=require_facility_slug(current_user),
+    ).order_by(RadiologyReportRevision.revision_number.desc()).all()
+    AuditLogService.log_action(
+        user_id=str(current_user.id), action="RADIOLOGY_REPORT_HISTORY_ACCESSED",
+        resource_type="radiology_order", resource_id=order.id,
+        facility_id=facility_id,
+        facility_slug=require_facility_slug(current_user),
+        details={"revision_count": len(rows)},
+        session=db, commit=False, raise_on_error=True,
+    )
+    db.commit()
+    return [{
+        "revision_number": row.revision_number,
+        "report": row.report,
+        "amendment_reason": row.amendment_reason,
+        "entered_by_user_id": row.entered_by_user_id,
+        "released_by_user_id": row.released_by_user_id,
+        "released_at": row.released_at.isoformat(),
+    } for row in rows]

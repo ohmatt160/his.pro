@@ -22,6 +22,7 @@ from app.models.audit_log import AuditLog  # noqa: E402
 from app.models.base_model import utc_now  # noqa: E402
 from app.models.facility import Facility  # noqa: E402
 from app.models.integration_outbox import IntegrationOutbox  # noqa: E402
+from app.models.patient_notification import PatientNotification  # noqa: E402
 from app.services.audit_log_service import AuditLogService  # noqa: E402
 from app.services.integration_outbox_service import (  # noqa: E402
     IntegrationOutboxService,
@@ -243,6 +244,49 @@ class IntegrationOutboxTest(unittest.TestCase):
         self.assertEqual(delivered.attempts, 1)
         self.assertIsNotNone(delivered.delivered_at)
         self.assertIsNone(delivered.lock_owner)
+        session.close()
+
+    def test_dispatch_updates_only_the_tenant_owned_patient_notification(self):
+        session = self.Session()
+        notification = PatientNotification(
+            facility_id=self.tenant_a,
+            facility_slug="hospital-a",
+            patient_id="patient-a",
+            notification_type="RESULT_READY",
+            channel="SMS",
+            title="Result ready",
+            message="Sign in to view your result.",
+            status="QUEUED",
+            metadata_json={"ohmattos_delivery": {"status": "pending_dispatch"}},
+        )
+        session.add(notification)
+        session.flush()
+        outbox = IntegrationOutboxService.enqueue(
+            facility_id=self.tenant_a,
+            event_type="notification.send",
+            payload=self.notification_payload("notice:local-status"),
+            idempotency_key="notice:local-status",
+            aggregate_type="patient_notification",
+            aggregate_id=notification.id,
+            session=session,
+        )
+        session.commit()
+        notification_id = notification.id
+        outbox_id = outbox.id
+        session.close()
+
+        summary = IntegrationOutboxService.dispatch_batch(
+            worker_id="worker-notification-status",
+            client=FakeOhmattOSClient(),
+        )
+        self.assertEqual(summary.delivered, 1)
+        session = self.Session()
+        delivered = session.query(PatientNotification).filter_by(
+            id=notification_id, facility_id=self.tenant_a,
+        ).one()
+        self.assertEqual(delivered.status, "SENT")
+        self.assertEqual(delivered.metadata_json["ohmattos_delivery"]["status"], "delivered")
+        self.assertEqual(session.query(IntegrationOutbox).filter_by(id=outbox_id).one().status, "DELIVERED")
         session.close()
 
     def test_retry_keeps_tenant_context_and_eventually_delivers(self):

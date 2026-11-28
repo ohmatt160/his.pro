@@ -33,6 +33,8 @@ from app.routes.emr import router as emr_router
 from app.routes.users import router as users_router
 from app.routes.password_reset import router as password_reset_router
 from app.routes.patient_notifications import router as patient_notifications_router
+from app.routes.patient_portal import router as patient_portal_router
+from app.routes.diagnostic_intake import router as diagnostic_intake_router
 from app.routes.facilities import router as facilities_router
 from app.routes.radiology import router as radiology_router
 from app.routes.inventory import router as inventory_router
@@ -393,6 +395,8 @@ def create_app() -> FastAPI:
     app.include_router(users_router, prefix="/api/v1")
     app.include_router(password_reset_router, prefix="/api/v1")
     app.include_router(patient_notifications_router, prefix="/api/v1")
+    app.include_router(patient_portal_router, prefix="/api/v1")
+    app.include_router(diagnostic_intake_router, prefix="/api/v1")
     app.include_router(facilities_router, prefix="/api/v1")
     app.include_router(radiology_router, prefix="/api/v1")
     app.include_router(inventory_router, prefix="/api/v1")

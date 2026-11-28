@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.extensions import SessionLocal, db_session
 from app.models.base_model import utc_now
 from app.models.integration_outbox import IntegrationOutbox
+from app.models.patient_notification import PatientNotification
 from app.services.ohmattos_client import OhmattOSClient, ohmattos_client
 
 logger = logging.getLogger(__name__)
@@ -268,6 +269,9 @@ class IntegrationOutboxService:
                 else:
                     row.status = "DEAD"
             outcome = row.status
+            IntegrationOutboxService._sync_patient_notification(
+                update_session, row, outcome, now,
+            )
             update_session.commit()
             return outcome
         except Exception:
@@ -275,6 +279,31 @@ class IntegrationOutboxService:
             raise
         finally:
             update_session.close()
+
+    @staticmethod
+    def _sync_patient_notification(session, outbox_row, outcome, now) -> None:
+        if outbox_row.event_type != "notification.send" or outbox_row.aggregate_type != "patient_notification":
+            return
+        notification = session.query(PatientNotification).filter_by(
+            id=outbox_row.aggregate_id,
+            facility_id=outbox_row.facility_id,
+        ).with_for_update().first()
+        if not notification or notification.status not in {"QUEUED", "FAILED"}:
+            return
+        metadata = dict(notification.metadata_json or {})
+        delivery = dict(metadata.get("ohmattos_delivery") or {})
+        delivery["status"] = "delivered" if outcome == "DELIVERED" else (
+            "failed" if outcome == "DEAD" else "retrying"
+        )
+        delivery["last_error_code"] = outbox_row.last_error_code
+        metadata["ohmattos_delivery"] = delivery
+        notification.metadata_json = metadata
+        if outcome == "DELIVERED":
+            notification.status = "SENT"
+            notification.sent_at = now
+        elif outcome == "DEAD":
+            notification.status = "FAILED"
+        session.add(notification)
 
     @staticmethod
     def _deliver_snapshot(

@@ -25,6 +25,9 @@ claim that every source system has a completed vendor-specific converter.
   queued as durable tenant-owned jobs. The validation ticket is short-lived and
   bound to the exact uploaded content digest, facility, source, and import mode.
   Any file or option change requires validation again.
+- Source-system staff passwords are never reused. Imported staff receive a
+  newly generated, undisclosed credential and must establish a new password;
+  password data in the source file is ignored.
 
 ## Hospital import runbook
 
@@ -54,6 +57,16 @@ claim that every source system has a completed vendor-specific converter.
 8. After sign-off, securely dispose of temporary exports and migration working
    copies according to the hospital's retention policy. Record completion and
    exceptions in the migration change log.
+
+### Rehearsal acceptance record
+
+Before a hospital cutover, retain a synthetic rehearsal record containing the
+source export digest, validation ticket/job identifiers, source and destination
+counts by entity, duplicate/error totals, branch ownership checks, staff
+credential-reset confirmation, inventory/lot reconciliation, export manifest
+verification, and a documented rollback decision. Keep this record free of
+patient-level sample data. A successful unit test or a completed import job is
+not hospital acceptance or proof of lossless migration.
 
 ### Current import limitations
 

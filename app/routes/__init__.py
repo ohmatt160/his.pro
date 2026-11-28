@@ -15,6 +15,8 @@ from app.routes.inventory import router as inventory_router
 from app.routes.laboratory import router as laboratory_router
 from app.routes.password_reset import router as password_reset_router
 from app.routes.patient_notifications import router as patient_notifications_router
+from app.routes.patient_portal import router as patient_portal_router
+from app.routes.diagnostic_intake import router as diagnostic_intake_router
 from app.routes.patients import router as patients_router
 from app.routes.pharmacy import router as pharmacy_router
 from app.routes.queue import router as queue_router
@@ -42,6 +44,8 @@ api_router.include_router(inventory_router)
 api_router.include_router(laboratory_router)
 api_router.include_router(password_reset_router)
 api_router.include_router(patient_notifications_router)
+api_router.include_router(patient_portal_router)
+api_router.include_router(diagnostic_intake_router)
 api_router.include_router(patients_router)
 api_router.include_router(pharmacy_router)
 api_router.include_router(queue_router)

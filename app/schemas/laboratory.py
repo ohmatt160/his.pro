@@ -56,6 +56,10 @@ class LabResultResponse(BaseModel):
     value: Optional[str]
     is_abnormal: Optional[bool]
     notes: Optional[str]
+    status: str = "RELEASED"
+    revision_number: int = 1
+    reviewed_by: Optional[str] = None
+    released_at: Optional[str] = None
     created_at: str
     updated_at: Optional[str]
 
@@ -81,7 +85,11 @@ class LabOrderResponse(BaseModel):
 
 
 class LabResultCreate(BaseModel):
-    value: Optional[str] = Field(None)
+    value: Optional[str] = Field(None, max_length=100)
     is_abnormal: Optional[bool] = Field(False)
-    notes: Optional[str] = Field(None)
+    notes: Optional[str] = Field(None, max_length=4000)
+
+
+class LabResultAmendment(LabResultCreate):
+    reason: str = Field(..., min_length=5, max_length=1000)
 

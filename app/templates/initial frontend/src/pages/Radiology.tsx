@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useTenantParams } from "@/context/TenantRoutingContext";
+import { useAuth } from "@/context/AuthContext";
 import { motion } from "framer-motion";
 import {
   ArrowLeft,
@@ -62,6 +63,10 @@ type RadiologyOrder = {
   status: "pending" | "ordered" | "completed" | "cancelled" | string;
   report?: string | null;
   report_date?: string | null;
+  report_status: "NONE" | "DRAFT" | "RELEASED" | string;
+  report_revision_number: number;
+  report_entered_by_user_id?: string | null;
+  report_amendment_reason?: string | null;
   request_date: string;
   patient_name?: string | null;
   requested_by_name?: string | null;
@@ -82,6 +87,7 @@ const emptyOrderForm = {
 const Radiology = () => {
   const navigate = useNavigate();
   const { facilitySlug = "", branchSlug = "" } = useTenantParams();
+  const { user } = useAuth();
   const [patients, setPatients] = useState<Patient[]>([]);
   const [orders, setOrders] = useState<RadiologyOrder[]>([]);
   const [loading, setLoading] = useState(true);
@@ -90,6 +96,7 @@ const Radiology = () => {
   const [reportOrder, setReportOrder] = useState<RadiologyOrder | null>(null);
   const [orderForm, setOrderForm] = useState(emptyOrderForm);
   const [report, setReport] = useState("");
+  const [reportReason, setReportReason] = useState("");
   const [error, setError] = useState("");
   const [dataErrors, setDataErrors] = useState<ResourceErrors<RadiologyResource>>({});
 
@@ -206,12 +213,25 @@ const Radiology = () => {
     try {
       await apiClient.put<RadiologyOrder>(`/radiology/${reportOrder.id}/report`, {
         report: report.trim(),
+        amendment_reason: reportReason.trim() || undefined,
       });
       setReport("");
+      setReportReason("");
       setReportOrder(null);
       await loadRadiology();
     } catch (reportError) {
       setError(reportError instanceof Error ? reportError.message : "Report save failed.");
+    }
+  };
+
+  const releaseReport = async (order: RadiologyOrder) => {
+    if (!window.confirm("Release this report to the care team? This action is audited.")) return;
+    setError("");
+    try {
+      await apiClient.post<RadiologyOrder>(`/radiology/${order.id}/report/release`, {});
+      await loadRadiology();
+    } catch (releaseError) {
+      setError(releaseError instanceof Error ? releaseError.message : "Report release failed.");
     }
   };
 
@@ -305,6 +325,11 @@ const Radiology = () => {
                     </div>
                     <div>
                       <StatusBadge status={order.status} />
+                      {order.report_status !== "NONE" && (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Report {order.report_status.toLowerCase()}{order.report_revision_number > 0 ? ` · v${order.report_revision_number}` : ""}
+                        </p>
+                      )}
                       <p className="mt-1 text-xs text-muted-foreground">
                         {order.requested_by_name || "Requested"}
                       </p>
@@ -318,17 +343,26 @@ const Radiology = () => {
                           Mark Ordered
                         </Button>
                       )}
-                      {order.status !== "completed" && order.status !== "cancelled" && (
+                      {order.status !== "cancelled" &&
+                        (order.report_status !== "DRAFT" || order.report_entered_by_user_id === user?.id) && (
                         <Button
                           onClick={() => {
                             setError("");
-                            setReport(order.report || "");
+                            setReport(order.report_status === "RELEASED" ? "" : order.report || "");
+                            setReportReason(order.report_status === "RELEASED" ? "" : order.report_amendment_reason || "");
                             setReportOrder(order);
                           }}
                         >
-                          Report
+                          {order.report_status === "RELEASED" ? "Amend report" : "Draft report"}
                         </Button>
                       )}
+                      {order.report_status === "DRAFT" &&
+                        ["ADMIN", "BRANCH_ADMIN", "DOCTOR"].includes((user?.role || "").toUpperCase()) &&
+                        order.report_entered_by_user_id !== user?.id && (
+                          <Button onClick={() => void releaseReport(order)}>
+                            <CheckCircle2 className="mr-2 h-4 w-4" /> Release report
+                          </Button>
+                        )}
                     </div>
                   </motion.div>
                 ))}
@@ -407,6 +441,19 @@ const Radiology = () => {
                 required
               />
             </div>
+            {reportOrder && reportOrder.report_revision_number > 0 && (
+              <div>
+                <Label htmlFor="radiology-amendment-reason">Amendment reason *</Label>
+                <Textarea
+                  id="radiology-amendment-reason"
+                  className="mt-1.5"
+                  value={reportReason}
+                  onChange={(event) => setReportReason(event.target.value)}
+                  maxLength={1000}
+                  required
+                />
+              </div>
+            )}
             {error && <FormError message={error} />}
             <DialogActions onCancel={() => setReportOrder(null)} submitLabel="Save Report" />
           </form>

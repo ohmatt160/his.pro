@@ -3,7 +3,7 @@ Billing Routes - FastAPI Version
 Converted from Flask-RESTx billing_resource.py
 """
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status, Query, Response, UploadFile, File
+from fastapi import APIRouter, Depends, Header, HTTPException, status, Query, Response, UploadFile, File, Request
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from typing import Optional, List
@@ -11,6 +11,7 @@ import logging
 import hashlib
 import json
 import re
+from datetime import UTC, datetime
 
 from app.extensions import get_db, db_session
 from app.schemas.billing import InvoiceResponse, PaymentCreate, PaymentResponse, InvoiceCreate, InvoiceUpdate
@@ -33,6 +34,7 @@ from app.utils.branch_scope import (
 from app.models.user import User
 from app.models.patient import Patient
 from app.models.billing import Invoice, Payment
+from app.models.billing import PaymentAttempt
 from app.models.facility import Facility
 
 logger = logging.getLogger(__name__)
@@ -134,6 +136,133 @@ def _ensure_invoice_branch_access(invoice: Invoice, current_user: User, db: Sess
     if not patient:
         raise HTTPException(status_code=404, detail="Invoice not found")
     ensure_patient_branch_access(patient, current_user, invoice.branch_id or invoice.department_id)
+
+
+@router.post("/invoices/{invoice_id}/flutterwave-checkout")
+async def create_flutterwave_checkout(
+    invoice_id: str,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    current_user: User = Depends(role_required('ADMIN', 'BRANCH_ADMIN', 'RECEPTIONIST', 'BILLING')),
+    db: Session = Depends(get_db),
+):
+    from app.services.flutterwave_service import FlutterwaveError, FlutterwaveService
+
+    facility_slug = require_facility_slug(current_user)
+    invoice = db.query(Invoice).filter_by(id=invoice_id, facility_slug=facility_slug).first()
+    if not invoice:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    require_tenant_row(invoice, current_user, "Invoice not found")
+    _ensure_invoice_branch_access(invoice, current_user, db)
+    patient = db.query(Patient).filter_by(id=invoice.patient_id, facility_slug=facility_slug).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    key = _require_idempotency_key(idempotency_key)
+    try:
+        attempt, created = await FlutterwaveService.create_checkout(
+            invoice=invoice,
+            patient=patient,
+            user=current_user,
+            facility_slug=facility_slug,
+            key=key,
+            payload_hash=_payload_hash({"facility_id": current_user.facility_id, "invoice_id": invoice.id}),
+        )
+    except FlutterwaveError as exc:
+        message = str(exc)
+        status_code = 503 if any(term in message for term in ("not enabled", "temporarily", "uncertain")) else 400
+        if "Idempotency key" in message or ("payment attempt" in message and "invoice" in message):
+            status_code = 409
+        raise HTTPException(status_code=status_code, detail=message)
+    return {"attempt_id": attempt.id, "status": attempt.status, "checkout_url": attempt.checkout_url}
+
+
+@router.get("/payment-attempts/{attempt_id}")
+async def get_payment_attempt(
+    attempt_id: str,
+    current_user: User = Depends(role_required('ADMIN', 'BRANCH_ADMIN', 'RECEPTIONIST', 'BILLING')),
+    db: Session = Depends(get_db),
+):
+    facility_slug = require_facility_slug(current_user)
+    attempt = tenant_query(db, PaymentAttempt, current_user).filter_by(
+        id=attempt_id,
+        facility_slug=facility_slug,
+    ).first()
+    if not attempt:
+        raise HTTPException(status_code=404, detail="Payment attempt not found")
+    invoice = db.query(Invoice).filter_by(id=attempt.invoice_id, facility_slug=facility_slug).first()
+    if not invoice:
+        raise HTTPException(status_code=404, detail="Payment attempt not found")
+    _ensure_invoice_branch_access(invoice, current_user, db)
+    return {"attempt_id": attempt.id, "status": attempt.status, "currency": attempt.currency}
+
+
+@router.post("/flutterwave/webhook")
+async def flutterwave_webhook(request: Request, verif_hash: str | None = Header(None, alias="verif-hash")):
+    from app.services.flutterwave_service import FlutterwaveError, FlutterwaveService
+
+    if not FlutterwaveService.enabled():
+        raise HTTPException(status_code=404, detail="Not found")
+    if not FlutterwaveService.verify_webhook_signature(verif_hash):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+    try:
+        payload = await request.json()
+        transaction_id = str(payload.get("data", {}).get("id", ""))
+        verified = await FlutterwaveService.verify_provider_transaction(transaction_id)
+        if str(verified.get("id", "")) != transaction_id:
+            raise FlutterwaveError("Provider transaction identifier mismatch")
+        attempt, accepted = FlutterwaveService.settle_verified(verified)
+    except (ValueError, AttributeError, FlutterwaveError):
+        logger.warning("Flutterwave webhook reconciliation failed", exc_info=True)
+        raise HTTPException(status_code=503, detail="Payment verification is temporarily unavailable")
+    if attempt and attempt.status == "SUCCESSFUL" and accepted:
+        _publish_billing_event("billing.payment_created", attempt.invoice)
+        from app.models.lab import LabOrder
+        released_order = db_session.query(LabOrder).filter_by(
+            invoice_id=attempt.invoice_id,
+            facility_slug=attempt.facility_slug,
+            status="PENDING",
+        ).first()
+        if released_order:
+            from app.services.order_workflow_service import OrderWorkflowService
+            OrderWorkflowService.record(
+                facility_slug=attempt.facility_slug,
+                patient_id=released_order.patient_id,
+                order_type="lab",
+                order_id=released_order.id,
+                event_type="diagnostic_payment_cleared",
+                status="PENDING",
+                title="Diagnostic order ready",
+                message="Payment cleared; the diagnostic order is ready for laboratory processing.",
+                actor_id=attempt.requested_by_user_id,
+                target_role="LAB_TECH",
+                metadata={"invoice_id": attempt.invoice_id},
+            )
+            publish_tenant_event(
+                event_type="lab_order.updated",
+                facility_slug=attempt.facility_slug,
+                branch_id=released_order.branch_id or released_order.department_id,
+                roles=["ADMIN", "BRANCH_ADMIN", "DOCTOR", "NURSE", "LAB_TECH"],
+                modules=["lab", "consultations", "records"],
+                resource_id=released_order.id,
+                payload={"patient_id": released_order.patient_id, "status": released_order.status},
+            )
+    if not accepted and not (attempt and attempt.status == "SUCCESSFUL"):
+        logger.warning("Flutterwave transaction did not settle an invoice (reference=%s)", payload.get("data", {}).get("tx_ref"))
+    return {"received": True}
+
+
+@router.get("/flutterwave/status")
+async def flutterwave_public_status(
+    response: Response,
+    tx_ref: str = Query(..., min_length=20, max_length=80, pattern=r"^HIS-[A-Za-z0-9]+$"),
+):
+    response.headers["Cache-Control"] = "no-store, private"
+    attempt = db_session.query(PaymentAttempt).filter_by(tx_ref=tx_ref).first()
+    if not attempt:
+        raise HTTPException(status_code=404, detail="Payment status not found")
+    state = attempt.status
+    if state in {"PENDING", "INITIATING"} and attempt.expires_at < datetime.now(UTC).replace(tzinfo=None):
+        state = "EXPIRED"
+    return {"status": state if state in {"PENDING", "INITIATING", "CHECKOUT_UNKNOWN", "SUCCESSFUL", "FAILED", "REVIEW_REQUIRED", "EXPIRED"} else "PENDING"}
 
 
 @router.get("/invoices", response_model=List[InvoiceResponse])
@@ -288,7 +417,9 @@ async def add_payment(
             detail="Idempotency key was already used for another payment",
         )
     except BillingValidationError as exc:
-        status_code = 404 if str(exc) == "Invoice not found" else 400
+        status_code = 404 if str(exc) == "Invoice not found" else (
+            409 if "payment attempt is active" in str(exc) else 400
+        )
         raise HTTPException(status_code=status_code, detail=str(exc))
 
     if not created:

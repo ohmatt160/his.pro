@@ -142,62 +142,49 @@ const buildUrl = (path: string) => {
   return baseUrl ? `${baseUrl}/${normalizedPath}` : `/${normalizedPath}`;
 };
 
-const userMessageByStatus = (status: number) => {
-  if (status === 400 || status === 422) {
-    return "Please check the form and try again.";
-  }
-  if (status === 401) {
-    return "Please sign in again.";
-  }
-  if (status === 403) {
-    return "You do not have permission to do that.";
-  }
-  if (status === 404) {
-    return "We could not find that record.";
-  }
-  if (status === 409) {
-    return "This record already exists. Please check and try again.";
-  }
-  if (status === 429) {
-    return "Too many attempts. Please wait a moment and try again.";
-  }
-  if (status >= 500) {
-    return "Something went wrong. Please try again.";
-  }
-
-  return "The request could not be completed. Please try again.";
+// User-facing error messages - safe, friendly messages shown to users
+type UserErrorMessage = {
+  message: string;
+  action?: string;
 };
 
-const isSafeUserMessage = (message: string) => {
-  const normalized = message.trim();
-  if (!normalized || normalized.length > 160) {
-    return false;
-  }
-
-  return !/[{}[\]"\\]/.test(normalized) &&
-    !/(traceback|sql|database error|stack|exception|validation error|internal server error)/i.test(normalized);
+// Map of status codes to user-friendly messages
+const userMessageByStatus: Record<number, UserErrorMessage> = {
+  400: { message: "Please check the form and try again.", action: "Review your input and correct any errors." },
+  422: { message: "Validation failed. Please check the form and try again.", action: "Review the error details below." },
+  401: { message: "Your session has expired. Please sign in again.", action: "Use the login page to refresh your session." },
+  403: { message: "You do not have permission to do that.", action: "Contact your administrator if you believe this is an error." },
+  404: { message: "The record you're looking for could not be found.", action: "Verify the ID or path is correct." },
+  409: { message: "This record already exists. Please check and try again.", action: "Use a different name or update the existing record." },
+  429: { message: "Too many attempts. Please wait a moment and try again.", action: "Wait before retrying your request." },
+  500: { message: "An unexpected error occurred. Our team has been notified.", action: "Try again later or contact support." },
+  502: { message: "The service is temporarily unavailable. Please try again.", action: "Try again in a few moments." },
+  503: { message: "The service is temporarily unavailable. Please try again.", action: "Try again later." },
 };
 
-const parseValidationMessage = (details: unknown) => {
-  if (!Array.isArray(details) || details.length === 0) {
-    return null;
-  }
-
-  const firstDetail = details[0] as { loc?: unknown[]; msg?: unknown } | undefined;
-  const field = firstDetail?.loc?.at(-1);
-  if (typeof field === "string") {
-    return `Please check ${field.replaceAll("_", " ")} and try again.`;
-  }
-
-  return "Please check the form and try again.";
+// Developer-facing error info - logged internally, never shown to users
+type DevErrorInfo = {
+  status: number;
+  statusText: string;
+  payload?: unknown;
+  rawBody?: string;
+  path: string;
 };
 
-const parseErrorMessage = async (response: Response) => {
-  const fallback = userMessageByStatus(response.status);
+// Enhanced error parsing that separates developer info from user messages
+const parseErrorMessage = async (response: Response, path: string): Promise<{ user: UserErrorMessage; dev?: DevErrorInfo }> => {
+  const fallback = userMessageByStatus[response.status];
   const text = await response.text();
 
+  // Store developer info for logging (never sent to client)
+  const devInfo: DevErrorInfo = {
+    status: response.status,
+    statusText: response.statusText,
+    path,
+  };
+
   if (!text) {
-    return fallback;
+    return { user: fallback ?? { message: "An error occurred. Please try again." } };
   }
 
   try {
@@ -220,35 +207,75 @@ const parseErrorMessage = async (response: Response) => {
       payload.error ||
       payload.message;
 
+    // Log developer information internally
     console.error("API request failed", {
       status: response.status,
       statusText: response.statusText,
+      path,
       payload,
     });
 
     const validationMessage = parseValidationMessage(details);
     if (validationMessage) {
-      return validationMessage;
+      return { user: { message: validationMessage } };
     }
 
     if (typeof message === "string" && isSafeUserMessage(message)) {
-      return message;
+      return { user: { message } };
     }
 
-    return fallback;
+    // Return user-friendly message, developer info is logged internally
+    return {
+      user: fallback
+        ? { message: fallback.message, action: fallback.action }
+        : { message: "The request could not be completed. Please try again." },
+    };
   } catch {
-    console.error("API request failed", {
+    // Log raw error for developers, show generic message to user
+    console.error("API request failed - parse error", {
       status: response.status,
       statusText: response.statusText,
+      path,
       body: text,
     });
-    return isSafeUserMessage(text) ? text : fallback;
+
+    return {
+      user: fallback
+        ? { message: fallback.message, action: fallback.action }
+        : { message: "The request could not be completed. Please try again." },
+    };
   }
 };
 
-const parseResponse = async <T>(response: Response): Promise<T> => {
+// Safe user message check - ensures no sensitive info leaks
+const isSafeUserMessage = (message: string) => {
+  const normalized = message.trim();
+  if (!normalized || normalized.length > 160) {
+    return false;
+  }
+
+  return !/[{}[\]"\\]/.test(normalized) &&
+    !/(traceback|sql|database error|stack|exception|internal server error|password|token|secret)/i.test(normalized);
+};
+
+const parseValidationMessage = (details: unknown) => {
+  if (!Array.isArray(details) || details.length === 0) {
+    return null;
+  }
+
+  const firstDetail = details[0] as { loc?: unknown[]; msg?: unknown } | undefined;
+  const field = firstDetail?.loc?.at(-1);
+  if (typeof field === "string") {
+    return `Please check ${field.replaceAll("_", " ")} and try again.`;
+  }
+
+  return "Please check the form and try again.";
+};
+
+const parseResponse = async <T>(response: Response, path: string): Promise<T> => {
   if (!response.ok) {
-    throw new Error(await parseErrorMessage(response));
+    const errorInfo = await parseErrorMessage(response, path);
+    throw new Error(errorInfo.user.message);
   }
 
   if (response.status === 204) {
@@ -296,7 +323,7 @@ const refreshAccessToken = async () => {
           access_token: string;
           refresh_token: string;
           token_type: "bearer";
-        }>(response)) as { access_token: string };
+        }>(response, "/auth/refresh")) as { access_token: string };
         setToken(refreshed.access_token);
         return refreshed.access_token;
       })
@@ -377,7 +404,7 @@ export const request = async <T>(
     }
   }
 
-  return parseResponse<T>(response);
+  return parseResponse<T>(response, path);
 };
 
 export const get = async <T>(path: string) => request<T>(path, { method: "GET" });
@@ -396,7 +423,8 @@ export const downloadBlob = async (path: string) => {
   });
 
   if (!response.ok) {
-    throw new Error(await parseErrorMessage(response));
+    const errorInfo = await parseErrorMessage(response, path);
+    throw new Error(errorInfo.user.message);
   }
 
   return response.blob();

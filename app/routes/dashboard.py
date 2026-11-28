@@ -95,11 +95,14 @@ async def get_dashboard_stats(
         pending_radiology_orders = apply_branch_filter(pending_radiology_query, Radiology, effective_department_id).count()
 
         # 5. Low inventory items
-        low_inventory_items = 0 if effective_department_id else db_session.query(Inventory).filter(
+        low_inventory_query = db_session.query(Inventory).filter(
                 Inventory.facility_slug == facility_slug,
                 Inventory.is_active == True,
                 Inventory.current_stock <= Inventory.reorder_level
-            ).count()
+            )
+        low_inventory_items = apply_branch_filter(
+            low_inventory_query, Inventory, effective_department_id
+        ).count()
 
         # 6. Active alerts (not read and not expired)
         active_alerts_query = db_session.query(Alert).filter(

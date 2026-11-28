@@ -210,7 +210,9 @@ def ensure_sqlite_schema_current(engine: Engine) -> None:
     existing_tables = set(inspector.get_table_names())
     planned_updates: list[tuple[str, str, str]] = []
 
-    for table in Base.metadata.sorted_tables:
+    # Additive column checks are independent per table; dependency ordering is
+    # unnecessary and can warn for the model's intentional FK cycles.
+    for table in Base.metadata.tables.values():
         if table.name not in existing_tables:
             continue
 
@@ -265,7 +267,7 @@ def ensure_postgresql_additive_schema_current(engine: Engine) -> None:
     existing_tables = set(inspector.get_table_names())
     planned_updates: list[tuple[str, str, str]] = []
 
-    for table in Base.metadata.sorted_tables:
+    for table in Base.metadata.tables.values():
         if table.name not in existing_tables:
             continue
 

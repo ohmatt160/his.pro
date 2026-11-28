@@ -97,6 +97,11 @@ const Patients = () => {
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
   const [referralPatient, setReferralPatient] = useState<Patient | null>(null);
+  const [portalPatient, setPortalPatient] = useState<Patient | null>(null);
+  const [portalLink, setPortalLink] = useState("");
+  const [portalIdentityVerified, setPortalIdentityVerified] = useState(false);
+  const [portalContactVerified, setPortalContactVerified] = useState(false);
+  const [portalGuardianVerified, setPortalGuardianVerified] = useState(false);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [referralForm, setReferralForm] = useState({
     to_department_id: "",
@@ -258,6 +263,25 @@ const Patients = () => {
     }
   };
 
+  const issuePortalInvitation = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!portalPatient || !portalIdentityVerified || !portalContactVerified) return;
+    try {
+      const invitation = await apiClient.post<{ enrollment_token: string; enrollment_url?: string | null }>(
+        `/patient-portal/invitations/${portalPatient.id}`,
+        {
+          identity_verified: portalIdentityVerified,
+          contact_verified: portalContactVerified,
+          guardian_verified: portalGuardianVerified,
+        }
+      );
+      const link = invitation.enrollment_url || `${window.location.origin}/${facilitySlug}/patient-portal#token=${invitation.enrollment_token}`;
+      setPortalLink(link);
+    } catch (inviteError) {
+      setError(inviteError instanceof Error ? inviteError.message : "Patient access invitation could not be created.");
+    }
+  };
+
   return (
     <div className="min-h-screen bg-background">
       <header className="border-b border-border bg-card/80 px-6 py-4 backdrop-blur-lg">
@@ -359,6 +383,7 @@ const Patients = () => {
                       {patient.email && <Info icon={Mail} value={patient.email} />}
                     </div>
                     <div className="flex flex-wrap gap-2 self-start">
+                      {patient.email && <Button type="button" variant="outline" size="sm" onClick={() => { setPortalPatient(patient); setPortalLink(""); setPortalIdentityVerified(false); setPortalContactVerified(false); setPortalGuardianVerified(false); setError(""); }}>Portal access</Button>}
                       {departments.length > 0 && (
                         <Button type="button" variant="outline" size="sm" className="gap-2" onClick={() => openReferral(patient)}>
                           <Users className="h-4 w-4" /> Refer
@@ -511,6 +536,30 @@ const Patients = () => {
               </Button>
             </div>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(portalPatient)} onOpenChange={(open) => !open && setPortalPatient(null)}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Patient portal access</DialogTitle>
+            <DialogDescription>Issue a one-use enrollment link for {portalPatient?.full_name || "this patient"}. Verify identity and email ownership before continuing.</DialogDescription>
+          </DialogHeader>
+          {portalLink ? (
+            <div className="space-y-3">
+              <p className="text-sm text-muted-foreground">This link expires in 30 minutes and can be used once. Deliver it only to the verified patient or guardian.</p>
+              <Input readOnly value={portalLink} aria-label="One-time patient enrollment link" />
+              <Button type="button" className="w-full" onClick={() => navigator.clipboard.writeText(portalLink)}>Copy enrollment link</Button>
+            </div>
+          ) : (
+            <form onSubmit={issuePortalInvitation} className="space-y-4">
+              <label className="flex items-start gap-3 text-sm"><input type="checkbox" checked={portalIdentityVerified} onChange={(event) => setPortalIdentityVerified(event.target.checked)} /><span>I verified the patient's identity against facility policy.</span></label>
+              <label className="flex items-start gap-3 text-sm"><input type="checkbox" checked={portalContactVerified} onChange={(event) => setPortalContactVerified(event.target.checked)} /><span>I verified that this email is controlled by the patient or authorized guardian.</span></label>
+              <label className="flex items-start gap-3 text-sm"><input type="checkbox" checked={portalGuardianVerified} onChange={(event) => setPortalGuardianVerified(event.target.checked)} /><span>For a minor, I verified the requester is a parent or legal guardian.</span></label>
+              {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+              <Button type="submit" className="w-full" disabled={!portalIdentityVerified || !portalContactVerified}>Create one-time link</Button>
+            </form>
+          )}
         </DialogContent>
       </Dialog>
     </div>

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.extensions import db_session, get_db
 from app.models.facility import Facility
 from app.models.hospital_listing import HospitalListing
+from app.models.branch import Branch
 from app.models.lab import LabTest
 from app.models.user import User
 from app.schemas.public_profile import PublicProfileUpdate, PublicService
@@ -43,7 +44,15 @@ async def get_public_facility(slug: str, db: Session = Depends(get_db)):
             "services": _normalize_services(profile.get("services", department.get("services", []))),
         })
 
-    tests = db.query(LabTest).filter(
+    active_branch_exists = db.query(Branch.id).filter_by(
+        facility_id=facility.id, facility_slug=facility.slug, is_active=True
+    ).first()
+    public_branches = db.query(Branch).filter_by(
+        facility_id=facility.id, facility_slug=facility.slug,
+        is_active=True, is_public=True,
+    ).order_by(Branch.name).limit(100).all()
+    tests = [] if active_branch_exists and not public_branches else db.query(LabTest).filter(
+        LabTest.facility_id == facility.id,
         LabTest.facility_slug == facility.slug,
         LabTest.is_active.is_(True),
         LabTest.is_public.is_(True),
@@ -53,6 +62,10 @@ async def get_public_facility(slug: str, db: Session = Depends(get_db)):
         "description": listing.description or "",
         "phone": listing.phone or facility.phone or "",
         "email": listing.email or facility.email or "",
+        "public_branches": [
+            {"id": branch.id, "name": branch.name, "location": branch.location or ""}
+            for branch in public_branches
+        ],
         "departments": departments,
         "diagnostic_services": [
             {

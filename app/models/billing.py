@@ -31,6 +31,7 @@ class Invoice(BaseModel):
     tax = Column(Numeric(10, 2), default=0)
     discount = Column(Numeric(10, 2), default=0)
     total = Column(Numeric(10, 2), default=0)
+    currency = Column(String(3), nullable=False, default='NGN', server_default='NGN')
     notes = Column(Text)
     due_date = Column(Date)
     invoice_date = Column(DateTime, nullable=False, index=True)
@@ -102,11 +103,14 @@ class Payment(BaseModel):
             'idempotency_key',
             unique=True,
         ),
+        Index('uq_payments_provider_transaction', 'provider_transaction_id', unique=True),
     )
 
     invoice_id = Column(String(36), ForeignKey('invoices.id'), nullable=False)
     amount = Column(Numeric(10, 2), nullable=False)
     payment_method = Column(String(50))  # CASH, CARD, TRANSFER, INSURANCE
+    provider = Column(String(32), nullable=False, default='MANUAL', server_default='MANUAL')
+    provider_transaction_id = Column(String(100), nullable=True)
     reference_number = Column(String(100))
     notes = Column(Text)
     payment_date = Column(DateTime, nullable=False, index=True)
@@ -127,6 +131,36 @@ class Payment(BaseModel):
         if self.payment_date:
             data['payment_date'] = self.payment_date.isoformat()
         return data
+
+
+class PaymentAttempt(BaseModel):
+    """Tenant-scoped, replay-safe record of a hosted payment checkout."""
+    __tablename__ = 'payment_attempts'
+    __table_args__ = (
+        Index('uq_payment_attempts_tx_ref', 'tx_ref', unique=True),
+        Index('uq_payment_attempts_idempotency', 'facility_id', 'idempotency_key', unique=True),
+        Index('uq_payment_attempts_provider_transaction', 'provider_transaction_id', unique=True),
+        Index('idx_payment_attempts_facility_invoice', 'facility_id', 'invoice_id'),
+    )
+
+    facility_id = Column(String(36), ForeignKey('facilities.id'), nullable=False)
+    facility_slug = Column(String(100), ForeignKey('facilities.slug'), nullable=False)
+    branch_id = Column(String(36), ForeignKey('branches.id'), nullable=True)
+    invoice_id = Column(String(36), ForeignKey('invoices.id'), nullable=False)
+    requested_by_user_id = Column(String(36), ForeignKey('users.id'), nullable=False)
+    idempotency_key = Column(String(200), nullable=False)
+    payload_hash = Column(String(64), nullable=False)
+    tx_ref = Column(String(80), nullable=False)
+    amount = Column(Numeric(10, 2), nullable=False)
+    currency = Column(String(3), nullable=False)
+    status = Column(String(24), nullable=False, default='INITIATING', server_default='INITIATING')
+    checkout_url = Column(Text, nullable=True)
+    provider_transaction_id = Column(String(100), nullable=True)
+    failure_code = Column(String(64), nullable=True)
+    expires_at = Column(DateTime, nullable=False)
+    verified_at = Column(DateTime, nullable=True)
+
+    invoice = relationship('Invoice', lazy='joined')
 
 
 class InsuranceProvider(BaseModel):

@@ -21,18 +21,19 @@ from app.models.audit_log import AuditLog
 from app.models.background_job import BackgroundJob
 from app.models.billing import InsuranceClaim, Invoice, InvoiceItem, Payment
 from app.models.branch import Branch
+from app.models.diagnostic_intake import PublicDiagnosticRequest
 from app.models.facility import Facility
 from app.models.hospital_listing import HospitalListing
 from app.models.integration_outbox import IntegrationOutbox
-from app.models.inventory import Inventory
+from app.models.inventory import Inventory, InventoryLot, InventoryMovement, InventoryTransfer
 from app.models.lab import LabOrder, LabResult, LabTest
 from app.models.medical_record import ClinicalNote, MedicalRecord
 from app.models.order_workflow import OrderWorkflowEvent
-from app.models.patient import Patient
+from app.models.patient import Patient, PatientPortalAccount, PatientPortalInvitation, PatientPortalPasswordReset
 from app.models.patient_notification import PatientNotification
 from app.models.patient_queue import PatientQueue
 from app.models.pharmacy import Medication, PharmacyInventory, Prescription, PrescriptionItem
-from app.models.radiology import Radiology
+from app.models.radiology import Radiology, RadiologyReportRevision
 from app.models.referral import Referral
 from app.models.staff_chat import ChatConversation, ChatMessage
 from app.models.supplier import Supplier
@@ -354,6 +355,14 @@ class FacilityLifecycleService:
         ).delete(synchronize_session=False)
 
         for label, model in (
+            ("patient_portal_password_resets", PatientPortalPasswordReset),
+            ("patient_portal_invitations", PatientPortalInvitation),
+            ("patient_portal_accounts", PatientPortalAccount),
+            ("inventory_movements", InventoryMovement),
+            ("inventory_transfers", InventoryTransfer),
+            ("inventory_lots", InventoryLot),
+            ("radiology_report_revisions", RadiologyReportRevision),
+            ("public_diagnostic_requests", PublicDiagnosticRequest),
             ("alerts", Alert),
             ("audit_logs", AuditLog),
             ("patient_notifications", PatientNotification),

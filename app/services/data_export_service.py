@@ -25,15 +25,16 @@ from app.models.audit_log import AuditLog
 from app.models.billing import InsuranceClaim, Invoice, InvoiceItem, Payment
 from app.models.branch import Branch
 from app.models.facility import Facility
-from app.models.inventory import Inventory
+from app.models.inventory import Inventory, InventoryLot, InventoryMovement, InventoryTransfer
 from app.models.lab import LabOrder, LabResult, LabTest
 from app.models.medical_record import ClinicalNote, MedicalRecord
 from app.models.order_workflow import OrderWorkflowEvent
 from app.models.patient import Patient
 from app.models.patient_notification import PatientNotification
+from app.models.diagnostic_intake import PublicDiagnosticRequest
 from app.models.patient_queue import PatientQueue
 from app.models.pharmacy import Medication, PharmacyInventory, Prescription, PrescriptionItem
-from app.models.radiology import Radiology
+from app.models.radiology import Radiology, RadiologyReportRevision
 from app.models.referral import Referral
 from app.models.staff_chat import ChatConversation, ChatMessage
 from app.models.supplier import Supplier
@@ -148,12 +149,17 @@ class DataExportService:
                     ("prescriptions", prescriptions),
                     ("invoices", invoices),
                     ("inventory", _direct_query(session, Inventory, facility)),
+                    ("inventory_lots", _direct_query(session, InventoryLot, facility)),
+                    ("inventory_movements", _direct_query(session, InventoryMovement, facility)),
+                    ("inventory_transfers", _direct_query(session, InventoryTransfer, facility)),
                     ("suppliers", _direct_query(session, Supplier, facility)),
                     ("radiology_orders", _direct_query(session, Radiology, facility)),
+                    ("radiology_report_revisions", _direct_query(session, RadiologyReportRevision, facility)),
                     ("ward_beds", _direct_query(session, WardBed, facility)),
                     ("ward_admissions", _direct_query(session, WardAdmission, facility)),
                     ("patient_queues", _direct_query(session, PatientQueue, facility)),
                     ("patient_notifications", _direct_query(session, PatientNotification, facility)),
+                    ("public_diagnostic_requests", _direct_query(session, PublicDiagnosticRequest, facility)),
                     ("order_workflow_events", _direct_query(session, OrderWorkflowEvent, facility)),
                     ("referrals", _direct_query(session, Referral, facility)),
                     ("chat_conversations", _direct_query(session, ChatConversation, facility)),

@@ -12,6 +12,7 @@ import {
   Plus,
   Receipt,
   Search,
+  WalletCards,
   Users,
 } from "lucide-react";
 import { apiClient } from "@/api/client";
@@ -134,6 +135,7 @@ const Billing = () => {
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [creatingInvoice, setCreatingInvoice] = useState(false);
   const [recordingPayment, setRecordingPayment] = useState(false);
+  const [startingCheckout, setStartingCheckout] = useState<string | null>(null);
   const invoiceSubmitRef = useRef(false);
   const paymentSubmitRef = useRef(false);
   const invoiceIdempotencyKeyRef = useRef("");
@@ -351,6 +353,31 @@ const Billing = () => {
     }
   };
 
+  const startOnlineCheckout = async (invoice: Invoice) => {
+    if (startingCheckout) return;
+    setError("");
+    setStartingCheckout(invoice.id);
+    try {
+      const result = await apiClient.request<{ checkout_url: string | null; status: string }>(
+        `/billing/invoices/${invoice.id}/flutterwave-checkout`,
+        {
+          method: "POST",
+          headers: { "Idempotency-Key": createIdempotencyKey("payment") },
+        }
+      );
+      if (!result.checkout_url) {
+        throw new Error(result.status === "CHECKOUT_UNKNOWN" || result.status === "REVIEW_REQUIRED"
+          ? "Payment needs reconciliation. Do not retry this charge; ask billing to review it."
+          : "Checkout is not available for this payment attempt.");
+      }
+      window.location.assign(result.checkout_url);
+    } catch (checkoutError) {
+      setError(checkoutError instanceof Error ? checkoutError.message : "Online checkout could not be started.");
+    } finally {
+      setStartingCheckout(null);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-background">
       <header className="border-b border-border bg-card/80 px-6 py-4 backdrop-blur-lg">
@@ -384,6 +411,7 @@ const Billing = () => {
       </header>
 
       <main className="mx-auto max-w-7xl space-y-6 p-6">
+        {error && !payingInvoice && !showInvoiceDialog && <FormError message={error} />}
         {hasResourceErrors(dataErrors) && (
           <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
             Some billing data could not be loaded. Available sections are still usable.
@@ -431,7 +459,7 @@ const Billing = () => {
               <div className="space-y-2">
                 {visibleInvoices.map((invoice, index) => (
                   <motion.div key={invoice.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: index * 0.03 }} className="rounded-xl border border-border/60 p-4 transition-colors hover:border-primary/30">
-                    <div className="grid gap-3 lg:grid-cols-[1.3fr_1fr_.8fr_.8fr_auto]">
+                    <div className="grid gap-3 lg:grid-cols-[1.3fr_1fr_.8fr_.8fr_auto_auto]">
                       <div>
                         <p className="font-semibold text-foreground">{invoice.invoice_number}</p>
                         <p className="text-xs text-muted-foreground">{patientNames[invoice.patient_id] || "Unknown patient"}</p>
@@ -445,6 +473,16 @@ const Billing = () => {
                         <StatusBadge status={invoice.status} />
                         <p className="mt-1 text-xs text-muted-foreground">Balance {formatCurrency(invoice.balance)}</p>
                       </div>
+                      <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={invoice.balance <= 0 || invoice.status === "CANCELLED" || startingCheckout !== null}
+                        onClick={() => startOnlineCheckout(invoice)}
+                      >
+                        <WalletCards className="mr-2 h-4 w-4" />
+                        {startingCheckout === invoice.id ? "Connecting..." : "Pay Online"}
+                      </Button>
                       <Button
                         variant="outline"
                         disabled={invoice.balance <= 0 || invoice.status === "CANCELLED"}
@@ -458,6 +496,7 @@ const Billing = () => {
                       >
                         Record Payment
                       </Button>
+                      </div>
                     </div>
                     {Boolean(paymentsByInvoice[invoice.id]?.length) && (
                       <div className="mt-3 space-y-2 border-t border-border/60 pt-3">

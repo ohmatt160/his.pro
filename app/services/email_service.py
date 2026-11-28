@@ -52,7 +52,7 @@ class EmailService:
                 msg.attach(html_part)
 
             # Connect to SMTP server
-            with smtplib.SMTP(MAIL_SERVER, MAIL_PORT) as server:
+            with smtplib.SMTP(MAIL_SERVER, MAIL_PORT, timeout=10) as server:
                 server.ehlo()
                 if MAIL_USE_TLS:
                     server.starttls()

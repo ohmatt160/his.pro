@@ -16,6 +16,7 @@ export const routeRoles = {
   admin: ["admin", "branch_admin"],
   patients: ["admin", "branch_admin", "reception", "doctor", "nurse"],
   appointments: ["admin", "branch_admin", "reception", "doctor"],
+  diagnosticIntake: ["admin", "branch_admin", "reception"],
   queue: ["admin", "branch_admin", "reception", "doctor", "nurse"],
   consultations: ["admin", "branch_admin", "doctor"],
   wards: ["admin", "branch_admin", "doctor", "nurse"],

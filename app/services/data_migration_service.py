@@ -587,7 +587,8 @@ class DataMigrationService:
                     department_id=DataMigrationService._branch_id(row, db, facility),
                     must_change_password=True,
                 )
-                user.set_password(_first(row, "password", default="") or _temp_password())
+                # Credentials from a source system are never portable or trusted.
+                user.set_password(_temp_password())
                 valid.append(user)
             except Exception as exc:
                 errors.append({"row": index, "error": str(exc)})

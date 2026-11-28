@@ -177,6 +177,7 @@ class DataMigrationServiceTest(unittest.TestCase):
                     "first_name": "New",
                     "last_name": "Nurse",
                     "role": "nurse",
+                    "password": "SourceSystemPassword2026",
                 }
             ],
             "appointments": [
@@ -196,7 +197,9 @@ class DataMigrationServiceTest(unittest.TestCase):
         self.assertEqual(result["imported"]["staff"], 1)
         self.assertEqual(result["imported"]["appointments"], 1)
         self.assertEqual(self.db_session.query(Inventory).filter_by(facility_slug="alpha-hospital").count(), 1)
-        self.assertEqual(self.db_session.query(self.User).filter_by(username="new-nurse").count(), 1)
+        imported_staff = self.db_session.query(self.User).filter_by(username="new-nurse").one()
+        self.assertTrue(imported_staff.must_change_password)
+        self.assertFalse(imported_staff.check_password("SourceSystemPassword2026"))
         self.assertEqual(self.db_session.query(Appointment).filter_by(facility_slug="alpha-hospital").count(), 1)
 
     def test_openmrs_nested_patient_export_is_mapped_safely(self):

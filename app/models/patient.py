@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Date, Text, JSON, ForeignKey, Boolean, Index
+from sqlalchemy import Column, String, Date, Text, JSON, ForeignKey, Boolean, DateTime, Index, Integer
 from sqlalchemy.orm import relationship
 from app.models.base_model import BaseModel
 
@@ -50,3 +50,62 @@ class Patient(BaseModel):
         data = super().to_dict()
         data['full_name'] = self.full_name
         return data
+
+
+class PatientPortalAccount(BaseModel):
+    """Separate patient identity; never grants staff or clinician permissions."""
+    __tablename__ = "patient_portal_accounts"
+    __table_args__ = (
+        Index("uq_patient_portal_account_patient", "patient_id", unique=True),
+        Index("uq_patient_portal_account_facility_email", "facility_slug", "email", unique=True),
+        Index("idx_patient_portal_account_facility_active", "facility_slug", "is_active"),
+    )
+
+    patient_id = Column(String(36), ForeignKey("patients.id"), nullable=False)
+    facility_id = Column(String(36), ForeignKey("facilities.id"), nullable=False, index=True)
+    facility_slug = Column(String(100), ForeignKey("facilities.slug"), nullable=False, index=True)
+    email = Column(String(254), nullable=False)
+    password_hash = Column(String(255), nullable=False)
+    token_version = Column(Integer, nullable=False, default=0, server_default="0")
+    email_notification_consent = Column(Boolean, nullable=False, default=False, server_default="0")
+    sms_notification_consent = Column(Boolean, nullable=False, default=False, server_default="0")
+    email_notification_consent_at = Column(DateTime, nullable=True)
+    sms_notification_consent_at = Column(DateTime, nullable=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+    last_login_at = Column(DateTime, nullable=True)
+
+
+class PatientPortalInvitation(BaseModel):
+    """Hashed, single-use enrollment secret issued by authenticated facility staff."""
+    __tablename__ = "patient_portal_invitations"
+    __table_args__ = (
+        Index("uq_patient_portal_invitation_token_hash", "token_hash", unique=True),
+        Index("idx_patient_portal_invitation_patient_expiry", "facility_slug", "patient_id", "expires_at"),
+    )
+
+    patient_id = Column(String(36), ForeignKey("patients.id"), nullable=False)
+    facility_id = Column(String(36), ForeignKey("facilities.id"), nullable=False, index=True)
+    facility_slug = Column(String(100), ForeignKey("facilities.slug"), nullable=False, index=True)
+    issued_by_user_id = Column(String(36), ForeignKey("users.id"), nullable=False)
+    token_hash = Column(String(64), nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)
+    revoked_at = Column(DateTime, nullable=True)
+
+
+class PatientPortalPasswordReset(BaseModel):
+    """Single-use hashed reset credentials, scoped to one portal account."""
+    __tablename__ = "patient_portal_password_resets"
+    __table_args__ = (
+        Index("uq_patient_portal_password_reset_hash", "token_hash", unique=True),
+        Index("idx_patient_portal_password_reset_account_expiry", "facility_id", "account_id", "expires_at"),
+    )
+
+    account_id = Column(String(36), ForeignKey("patient_portal_accounts.id"), nullable=False, index=True)
+    patient_id = Column(String(36), ForeignKey("patients.id"), nullable=False, index=True)
+    facility_id = Column(String(36), ForeignKey("facilities.id"), nullable=False, index=True)
+    facility_slug = Column(String(100), ForeignKey("facilities.slug"), nullable=False, index=True)
+    token_hash = Column(String(64), nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)
+    revoked_at = Column(DateTime, nullable=True)

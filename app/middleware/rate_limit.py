@@ -37,7 +37,13 @@ AUTH_ENDPOINT_LIMITS = {
     ("POST", "/api/v1/auth/verify"): RateLimitRule(5, 60),
     ("POST", "/api/v1/password-reset/forgot"): RateLimitRule(3, 60),
     ("POST", "/api/v1/password-reset/confirm"): RateLimitRule(5, 60),
+    ("POST", "/api/v1/patient-portal/login"): RateLimitRule(5, 60),
+    ("POST", "/api/v1/patient-portal/enroll"): RateLimitRule(5, 60),
+    ("POST", "/api/v1/patient-portal/password-reset/request"): RateLimitRule(3, 60),
+    ("POST", "/api/v1/patient-portal/password-reset/confirm"): RateLimitRule(5, 60),
 }
+
+PUBLIC_INTAKE_LIMIT = RateLimitRule(5, 60)
 
 DEFAULT_API_LIMIT = RateLimitRule(120, 60)
 UPLOAD_LIMIT = RateLimitRule(20, 60)
@@ -69,6 +75,10 @@ def _rule_for_request(request: Request) -> RateLimitRule:
     method_path = (request.method.upper(), request.url.path)
     if method_path in AUTH_ENDPOINT_LIMITS:
         return AUTH_ENDPOINT_LIMITS[method_path]
+    if method_path[0] == "POST" and method_path[1].startswith(
+        "/api/v1/public/facilities/"
+    ) and method_path[1].endswith("/diagnostic-requests"):
+        return PUBLIC_INTAKE_LIMIT
     if request.url.path.startswith("/api/v1/files/"):
         return UPLOAD_LIMIT
     if "search" in request.query_params or "/search" in request.url.path:

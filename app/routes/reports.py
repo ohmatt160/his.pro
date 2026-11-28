@@ -245,25 +245,18 @@ async def get_report_summary(
             )
         payments_total = _money(payments_total_query.scalar())
 
-        if branch_id:
-            active_items = 0
-            low_stock_items = 0
-            stock_value = 0
-        else:
-            active_items = db_session.query(Inventory).filter_by(
-                facility_slug=facility_slug,
-                is_active=True,
-            ).count()
-            low_stock_items = db_session.query(Inventory).filter(
-                Inventory.facility_slug == facility_slug,
-                Inventory.is_active == True,
-                Inventory.current_stock <= Inventory.reorder_level,
-            ).count()
-            stock_value = _money(
-                db_session.query(func.coalesce(func.sum(Inventory.current_stock * Inventory.unit_cost), 0))
-                .filter(Inventory.facility_slug == facility_slug, Inventory.is_active == True)
-                .scalar()
-            )
+        inventory_query = _model_query(Inventory, facility_slug, branch_id).filter(
+            Inventory.is_active.is_(True)
+        )
+        active_items = inventory_query.count()
+        low_stock_items = inventory_query.filter(
+            Inventory.current_stock <= Inventory.reorder_level
+        ).count()
+        stock_value = _money(
+            inventory_query.with_entities(
+                func.coalesce(func.sum(Inventory.current_stock * Inventory.unit_cost), 0)
+            ).scalar()
+        )
 
         active_alerts_query = db_session.query(Alert).filter(
             Alert.facility_slug == facility_slug,
@@ -542,20 +535,10 @@ async def get_inventory_detail_report(
     facility_slug = _require_facility(current_user)
     branch_id = _branch_scope_for(current_user)
     try:
-        if branch_id:
-            return InventoryDetailReport(
-                facility_slug=facility_slug,
-                active_items=0,
-                low_stock_items=0,
-                stock_value=0,
-                reorder_items=[],
-                by_category=[],
-                generated_at=datetime.utcnow().isoformat(),
-            )
         items = (
-            db_session.query(Inventory)
+            _model_query(Inventory, facility_slug, branch_id)
             .options(joinedload(Inventory.supplier))
-            .filter_by(facility_slug=facility_slug, is_active=True)
+            .filter(Inventory.is_active.is_(True))
             .all()
         )
         low_stock = [item for item in items if item.current_stock <= item.reorder_level]

@@ -99,6 +99,7 @@ class LabService:
             status='PAID' if price == 0 else 'PENDING',
             subtotal=price,
             total=price,
+            currency=data.get('currency_snapshot') or 'NGN',
             paid_date=order_date if price == 0 else None,
             notes='Diagnostic order invoice',
             invoice_date=order_date,
@@ -188,8 +189,8 @@ class LabService:
     # ==================== Lab Results ====================
     
     @staticmethod
-    def create_lab_result(order_id, data):
-        """Create one result atomically and complete its order."""
+    def create_lab_result(order_id, data, entered_by_user_id=None):
+        """Create a result draft; only a separate authorized reviewer may release it."""
         order_query = LabOrder.query.filter_by(id=order_id)
         if db.session.bind and db.session.bind.dialect.name == "postgresql":
             order_query = order_query.with_for_update()
@@ -205,12 +206,14 @@ class LabService:
             value=data.get('value'),
             is_abnormal=data.get('is_abnormal', False),
             notes=data.get('notes'),
-            result_date=datetime.utcnow()
+            result_date=datetime.utcnow(),
+            status="DRAFT",
+            entered_by_user_id=entered_by_user_id,
+            revision_number=0,
         )
         try:
             db.session.add(result)
-            order.status = "COMPLETED"
-            order.completed_date = datetime.utcnow()
+            order.status = "RESULT_REVIEW"
             db.session.add(order)
             db.session.commit()
             db.session.refresh(result)

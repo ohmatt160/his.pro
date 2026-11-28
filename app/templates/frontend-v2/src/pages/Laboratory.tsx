@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useTenantParams } from "@/context/TenantRoutingContext";
+import { useAuth } from "@/context/AuthContext";
 import { motion } from "framer-motion";
 import {
   AlertTriangle,
@@ -94,6 +95,10 @@ type LabResult = {
   value?: string | null;
   is_abnormal?: boolean | null;
   notes?: string | null;
+  status?: "DRAFT" | "RELEASED" | "AMENDED" | string;
+  revision_number?: number;
+  entered_by?: string | null;
+  reviewed_by?: string | null;
 };
 
 type LaboratoryResource = "patients" | "tests" | "orders";
@@ -133,6 +138,7 @@ const formatCurrency = (value?: number | null) =>
 
 const Laboratory = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const { facilitySlug = "", branchSlug = "" } = useTenantParams();
   const [patients, setPatients] = useState<Patient[]>([]);
   const [tests, setTests] = useState<LabTest[]>([]);
@@ -143,6 +149,9 @@ const Laboratory = () => {
   const [showTestDialog, setShowTestDialog] = useState(false);
   const [showOrderDialog, setShowOrderDialog] = useState(false);
   const [resultOrder, setResultOrder] = useState<LabOrder | null>(null);
+  const [reviewingOrder, setReviewingOrder] = useState<LabOrder | null>(null);
+  const [amendingOrder, setAmendingOrder] = useState<LabOrder | null>(null);
+  const [amendmentReason, setAmendmentReason] = useState("");
   const [testForm, setTestForm] = useState(emptyTestForm);
   const [orderForm, setOrderForm] = useState(emptyOrderForm);
   const [resultForm, setResultForm] = useState(emptyResultForm);
@@ -315,6 +324,37 @@ const Laboratory = () => {
     await loadLaboratory();
   };
 
+  const releaseResult = async (order: LabOrder) => {
+    setError("");
+    try {
+      await apiClient.post(`/laboratory/results/${order.id}/release`, {});
+      setReviewingOrder(null);
+      await loadLaboratory();
+    } catch (releaseError) {
+      setError(releaseError instanceof Error ? releaseError.message : "Result release failed.");
+    }
+  };
+
+  const amendResult = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!amendingOrder || amendmentReason.trim().length < 5) return;
+    setError("");
+    try {
+      await apiClient.post(`/laboratory/results/${amendingOrder.id}/amend`, {
+        ...resultForm,
+        value: resultForm.value.trim() || undefined,
+        notes: resultForm.notes.trim() || undefined,
+        reason: amendmentReason.trim(),
+      });
+      setAmendingOrder(null);
+      setAmendmentReason("");
+      setResultForm(emptyResultForm);
+      await loadLaboratory();
+    } catch (amendError) {
+      setError(amendError instanceof Error ? amendError.message : "Result amendment failed.");
+    }
+  };
+
   const saveResult = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!resultOrder) {
@@ -436,8 +476,10 @@ const Laboratory = () => {
                             <p className="mt-2 text-xs text-muted-foreground">
                               Result: <span className="font-medium text-foreground">{result.value}</span>
                               {result.is_abnormal ? " · Abnormal" : ""}
+                              {result.status === "DRAFT" ? " · Draft, not released" : result.revision_number ? ` · Version ${result.revision_number}` : ""}
                             </p>
                           )}
+                          {result?.notes && <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{result.notes}</p>}
                         </div>
                         <div>
                           <StatusBadge status={order.status} />
@@ -460,6 +502,21 @@ const Laboratory = () => {
                           {order.notes || "No notes"}
                         </div>
                         <div className="flex flex-wrap gap-2 lg:justify-end">
+                          {result?.status === "DRAFT" && ["ADMIN", "BRANCH_ADMIN", "DOCTOR"].includes(user?.role?.toUpperCase() || "") && result.entered_by !== user?.id && (
+                            <Button variant="outline" onClick={() => setReviewingOrder(order)}>
+                              Review & Release
+                            </Button>
+                          )}
+                          {result && ["RELEASED", "AMENDED"].includes(result.status || "") && ["ADMIN", "BRANCH_ADMIN", "DOCTOR"].includes(user?.role?.toUpperCase() || "") && result.reviewed_by !== user?.id && (
+                            <Button variant="outline" onClick={() => {
+                              setError("");
+                              setAmendingOrder(order);
+                              setResultForm({ value: result.value || "", is_abnormal: Boolean(result.is_abnormal), notes: result.notes || "" });
+                              setAmendmentReason("");
+                            }}>
+                              Amend
+                            </Button>
+                          )}
                           {order.status === "PENDING" && (
                             <Button variant="outline" onClick={() => updateOrderStatus(order, "COLLECTED")}>
                               Collect
@@ -470,7 +527,7 @@ const Laboratory = () => {
                               Start
                             </Button>
                           )}
-                          {order.status !== "AWAITING_PAYMENT" && order.status !== "COMPLETED" && order.status !== "CANCELLED" && (
+                          {order.status !== "AWAITING_PAYMENT" && order.status !== "RESULT_REVIEW" && order.status !== "COMPLETED" && order.status !== "CANCELLED" && (
                             <Button
                               onClick={() => {
                                 setError("");
@@ -653,6 +710,44 @@ const Laboratory = () => {
             </div>
             {error && <FormError message={error} />}
             <DialogActions onCancel={() => setResultOrder(null)} submitLabel="Save Result" />
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(reviewingOrder)} onOpenChange={(open) => !open && setReviewingOrder(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Review diagnostic result</DialogTitle>
+            <DialogDescription>{reviewingOrder ? `${patientNames[reviewingOrder.patient_id] || "Patient"} · ${testNames[reviewingOrder.test_id] || "Lab order"}` : "Lab order"}</DialogDescription>
+          </DialogHeader>
+          {reviewingOrder && results[reviewingOrder.id] && (
+            <div className="space-y-3 rounded-lg border border-border p-4 text-sm">
+              <p><span className="text-muted-foreground">Result:</span> {results[reviewingOrder.id]?.value || "Not recorded"}</p>
+              <p><span className="text-muted-foreground">Flag:</span> {results[reviewingOrder.id]?.is_abnormal ? "Abnormal" : "Not flagged abnormal"}</p>
+              <p className="whitespace-pre-wrap"><span className="text-muted-foreground">Notes:</span> {results[reviewingOrder.id]?.notes || "None"}</p>
+              <p className="text-xs text-amber-700">Releasing records your review and makes this result available to the care team.</p>
+            </div>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setReviewingOrder(null)}>Cancel</Button>
+            <Button disabled={!reviewingOrder} onClick={() => reviewingOrder && releaseResult(reviewingOrder)}>Release result</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(amendingOrder)} onOpenChange={(open) => !open && setAmendingOrder(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Amend released result</DialogTitle>
+            <DialogDescription>The current released version is retained in the audit history.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={amendResult} className="space-y-4">
+            <Field label="Corrected Result" value={resultForm.value} onChange={(value) => setResultForm((current) => ({ ...current, value }))} />
+            <div className="flex items-center gap-2"><Checkbox checked={resultForm.is_abnormal} onCheckedChange={(checked) => setResultForm((current) => ({ ...current, is_abnormal: checked === true }))} id="amend-result-abnormal" /><Label htmlFor="amend-result-abnormal">Flag as abnormal</Label></div>
+            <div><Label>Interpretation / Notes</Label><Textarea value={resultForm.notes} onChange={(event) => setResultForm((current) => ({ ...current, notes: event.target.value }))} /></div>
+            <div><Label>Reason for amendment *</Label><Textarea required minLength={5} value={amendmentReason} onChange={(event) => setAmendmentReason(event.target.value)} /></div>
+            {error && <FormError message={error} />}
+            <DialogActions onCancel={() => setAmendingOrder(null)} submitLabel="Save amendment" />
           </form>
         </DialogContent>
       </Dialog>

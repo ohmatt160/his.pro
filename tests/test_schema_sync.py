@@ -226,6 +226,10 @@ class SchemaSyncTest(unittest.TestCase):
         self.assertIn("department_id", lab_order_columns)
         self.assertIn("branch_id", radiology_order_columns)
         self.assertIn("department_id", radiology_order_columns)
+        self.assertIn("report_status", radiology_order_columns)
+        self.assertIn("report_entered_by_user_id", radiology_order_columns)
+        self.assertIn("report_reviewed_by_user_id", radiology_order_columns)
+        self.assertIn("report_revision_number", radiology_order_columns)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,9 @@
 import uuid
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
-from app.models.billing import Invoice, InvoiceItem, Payment, InsuranceProvider, InsuranceClaim
+from app.models.billing import Invoice, InvoiceItem, Payment, PaymentAttempt, InsuranceProvider, InsuranceClaim
 from app.models.lab import LabOrder
 from app.extensions import db, db_session
 
@@ -211,6 +211,17 @@ class BillingService:
         if invoice.status == "CANCELLED":
             db_session.rollback()
             raise BillingValidationError("Cancelled invoices cannot receive payments")
+        active_checkout = db_session.query(PaymentAttempt.id).filter(
+            PaymentAttempt.facility_id == invoice.facility_id,
+            PaymentAttempt.invoice_id == invoice.id,
+            or_(
+                PaymentAttempt.status.in_(["CHECKOUT_UNKNOWN", "REVIEW_REQUIRED"]),
+                (PaymentAttempt.status.in_(["INITIATING", "PENDING"])) & (PaymentAttempt.expires_at > datetime.now(UTC).replace(tzinfo=None)),
+            ),
+        ).first()
+        if active_checkout:
+            db_session.rollback()
+            raise BillingValidationError("An online payment attempt is active or needs reconciliation for this invoice")
 
         amount = Decimal(str(data['amount']))
         total_paid = (

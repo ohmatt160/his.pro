@@ -28,6 +28,7 @@ const AuditLogs = lazy(() => import("./pages/AuditLogs.tsx"));
 const Billing = lazy(() => import("./pages/Billing.tsx"));
 const Chat = lazy(() => import("./pages/Chat.tsx"));
 const Dashboard = lazy(() => import("./pages/Dashboard.tsx"));
+const DiagnosticIntake = lazy(() => import("./pages/DiagnosticIntake.tsx"));
 const DataProcessingAgreement = lazy(() => import("./pages/DataProcessingAgreement.tsx"));
 const Appointments = lazy(() => import("./pages/Appointments.tsx"));
 const GetStarted = lazy(() => import("./pages/GetStarted.tsx"));
@@ -39,7 +40,9 @@ const MedicalRecords = lazy(() => import("./pages/MedicalRecords.tsx"));
 const NotFound = lazy(() => import("./pages/NotFound.tsx"));
 const Patients = lazy(() => import("./pages/Patients.tsx"));
 const PatientTimeline = lazy(() => import("./pages/PatientTimeline.tsx"));
+const PatientPortal = lazy(() => import("./pages/PatientPortal.tsx"));
 const Pharmacy = lazy(() => import("./pages/Pharmacy.tsx"));
+const PaymentReturn = lazy(() => import("./pages/PaymentReturn.tsx"));
 const PrivacyPolicy = lazy(() => import("./pages/PrivacyPolicy.tsx"));
 const Queue = lazy(() => import("./pages/Queue.tsx"));
 const PublicProfile = lazy(() => import("./pages/PublicProfile.tsx"));
@@ -114,6 +117,7 @@ const workspaceRoutes = (basePath: string, canonical = false) => {
       <Route path={`${basePath}/patients`} element={wrap(<ProtectedRoute allowedRoles={routeRoles.patients}><ModuleRoute module={["reception", "records"]}><WithAppShell><Patients /></WithAppShell></ModuleRoute></ProtectedRoute>)} />
       <Route path={`${basePath}/patients/:patientId/timeline`} element={wrap(<ProtectedRoute allowedRoles={routeRoles.patients}><ModuleRoute module={["reception", "records"]}><WithAppShell><PatientTimeline /></WithAppShell></ModuleRoute></ProtectedRoute>)} />
       <Route path={`${basePath}/appointments`} element={wrap(<ProtectedRoute allowedRoles={routeRoles.appointments}><ModuleRoute module="reception"><WithAppShell><Appointments /></WithAppShell></ModuleRoute></ProtectedRoute>)} />
+      <Route path={`${basePath}/diagnostic-intake`} element={wrap(<ProtectedRoute allowedRoles={routeRoles.diagnosticIntake}><ModuleRoute module="reception"><WithAppShell><DiagnosticIntake /></WithAppShell></ModuleRoute></ProtectedRoute>)} />
       <Route path={`${basePath}/billing`} element={wrap(<ProtectedRoute allowedRoles={routeRoles.billing}><ModuleRoute module="billing"><WithAppShell><Billing /></WithAppShell></ModuleRoute></ProtectedRoute>)} />
       <Route path={`${basePath}/laboratory`} element={wrap(<ProtectedRoute allowedRoles={routeRoles.laboratory}><ModuleRoute module="lab"><WithAppShell><Laboratory /></WithAppShell></ModuleRoute></ProtectedRoute>)} />
       <Route path={`${basePath}/pharmacy`} element={wrap(<ProtectedRoute allowedRoles={routeRoles.pharmacy}><ModuleRoute module="pharmacy"><WithAppShell><Pharmacy /></WithAppShell></ModuleRoute></ProtectedRoute>)} />
@@ -154,6 +158,8 @@ const AppRoutes = () => (
         <Route path="/terms" element={<TermsOfService />} />
         <Route path="/dpa" element={<DataProcessingAgreement />} />
         <Route path="/login" element={<Login />} />
+        <Route path="/payment-return" element={<PaymentReturn />} />
+        <Route path="/patient-portal" element={<PatientPortal />} />
         <Route path="/branches/:branchSlug/login" element={tenantOnly(<Login />)} />
         <Route path="/login/:facilitySlug" element={<Login />} />
         <Route path="/:facilitySlug/login" element={<Login />} />
@@ -175,6 +181,7 @@ const AppRoutes = () => (
         <Route path="/hospital" element={tenantOnly(<PublicHospital />)} />
         <Route path="/workspace-ready/:facilitySlug" element={<WorkspaceReady />} />
         <Route path="/hospital/:facilitySlug" element={<PublicHospital />} />
+        <Route path="/:facilitySlug/patient-portal" element={<PatientPortal />} />
         <Route path="*" element={<NotFound />} />
       </Routes>
     </Suspense>

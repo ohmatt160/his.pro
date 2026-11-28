@@ -66,6 +66,7 @@ const navItems: Array<{
   { id: "patients", label: "Patients", icon: Users, module: "reception", path: (slug, branchSlug) => getWorkspaceRoutePath(slug, "patients", branchSlug), roles: routeRoles.patients },
   { id: "queue", label: "Reception Queue", icon: ClipboardList, module: "reception", path: (slug, branchSlug) => getWorkspaceRoutePath(slug, "queue", branchSlug), roles: routeRoles.queue },
   { id: "appointments", label: "Appointments", icon: CalendarDays, module: "reception", path: (slug, branchSlug) => getWorkspaceRoutePath(slug, "appointments", branchSlug), roles: routeRoles.appointments },
+  { id: "diagnostic-intake", label: "Diagnostic requests", icon: FlaskConical, module: "reception", path: (slug, branchSlug) => getWorkspaceRoutePath(slug, "diagnostic-intake", branchSlug), roles: routeRoles.diagnosticIntake },
   { id: "consultations", label: "Consultations", icon: Stethoscope, module: "consultations", path: (slug, branchSlug) => getWorkspaceRoutePath(slug, "consultations", branchSlug), roles: routeRoles.consultations },
   { id: "wards", label: "Wards", icon: BedDouble, module: "nursing", path: (slug, branchSlug) => getWorkspaceRoutePath(slug, "wards", branchSlug), roles: routeRoles.wards },
   { id: "records", label: "Medical Records", icon: FileHeart, module: "records", path: (slug, branchSlug) => getWorkspaceRoutePath(slug, "records", branchSlug), roles: routeRoles.records },

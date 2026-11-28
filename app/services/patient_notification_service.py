@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 
 from app.extensions import db_session
-from app.models.patient import Patient
+from app.models.patient import Patient, PatientPortalAccount
 from app.models.patient_notification import PatientNotification
 from app.services.integration_outbox_service import IntegrationOutboxService
 from app.services.ohmattos_client import ohmattos_client
@@ -45,6 +45,12 @@ class PatientNotificationService:
     ) -> list[PatientNotification]:
         created = []
         channels = PatientNotificationService.configured_channels() if channels is None else channels
+        portal_account = db_session.query(PatientPortalAccount).filter_by(
+            patient_id=patient.id,
+            facility_id=patient.facility_id,
+            facility_slug=facility_slug,
+            is_active=True,
+        ).first()
         for channel in channels:
             normalized_channel = channel.upper()
             if normalized_channel not in PatientNotification.CHANNELS:
@@ -54,6 +60,10 @@ class PatientNotificationService:
             if normalized_channel == "SMS" and not patient.phone:
                 status = "SUPPRESSED"
             if normalized_channel == "EMAIL" and not patient.email:
+                status = "SUPPRESSED"
+            if normalized_channel == "SMS" and not (portal_account and portal_account.sms_notification_consent):
+                status = "SUPPRESSED"
+            if normalized_channel == "EMAIL" and not (portal_account and portal_account.email_notification_consent):
                 status = "SUPPRESSED"
 
             notification = PatientNotification(
@@ -74,7 +84,8 @@ class PatientNotificationService:
             )
             db_session.add(notification)
             created.append(notification)
-            PatientNotificationService._queue_ohmattos_delivery(notification, patient)
+            if status == "QUEUED":
+                PatientNotificationService._queue_ohmattos_delivery(notification, patient)
         db_session.flush()
         return created
 

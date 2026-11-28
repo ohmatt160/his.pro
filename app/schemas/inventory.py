@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 class InventoryCreate(BaseModel):
     facility_slug: Optional[str] = Field(None)
+    branch_id: Optional[str] = Field(None, max_length=36)
     name: str = Field(..., max_length=200)
     sku: str = Field(..., max_length=100)
     category: str = Field(..., pattern="^(medication|supplies|equipment)$")
@@ -31,12 +32,18 @@ class InventoryUpdate(BaseModel):
 
 class StockUpdate(BaseModel):
     current_stock: int = Field(..., ge=0)
-    adjustment_type: str = Field(..., pattern="^(set|addition|reduction)$")
+    adjustment_type: str = Field(..., pattern="^(set|addition|reduction|disposal)$")
+    reason: str = Field(..., min_length=3, max_length=500)
+    reference: Optional[str] = Field(None, max_length=100)
+    lot_number: Optional[str] = Field(None, max_length=100)
+    expiry_date: Optional[str] = Field(None)
+    lot_id: Optional[str] = Field(None, max_length=36)
 
 
 class InventoryResponse(BaseModel):
     id: str
     facility_slug: str
+    branch_id: Optional[str] = None
     name: str
     sku: str
     category: str
@@ -67,3 +74,62 @@ class ReorderRequest(BaseModel):
     item_ids: List[str] = Field(..., min_length=1, description="List of inventory item IDs to reorder")
     supplier_id: Optional[str] = Field(None, description="Optional supplier ID for the reorder")
     notes: Optional[str] = Field(None, max_length=500, description="Optional notes for the reorder")
+
+
+class InventoryMovementResponse(BaseModel):
+    id: str
+    inventory_id: str
+    lot_id: Optional[str] = None
+    transfer_id: Optional[str] = None
+    facility_slug: str
+    branch_id: Optional[str]
+    movement_type: str
+    quantity_delta: int
+    quantity_before: int
+    quantity_after: int
+    unit_cost: Optional[float]
+    reason: str
+    reference: Optional[str]
+    actor_user_id: Optional[str]
+    created_at: str
+
+
+class InventoryLotResponse(BaseModel):
+    id: str
+    inventory_id: str
+    facility_slug: str
+    branch_id: Optional[str]
+    lot_number: str
+    expiry_date: Optional[str]
+    quantity_received: int
+    quantity_on_hand: int
+    unit_cost: float
+    received_at: str
+
+
+class InventoryTransferCreate(BaseModel):
+    source_inventory_id: str = Field(..., min_length=1, max_length=36)
+    destination_inventory_id: str = Field(..., min_length=1, max_length=36)
+    source_lot_id: str = Field(..., min_length=1, max_length=36)
+    quantity: int = Field(..., gt=0, le=1_000_000)
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
+class InventoryLotReconcile(BaseModel):
+    counted_quantity: int = Field(..., ge=0, le=1_000_000)
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
+class InventoryTransferResponse(BaseModel):
+    id: str
+    facility_slug: str
+    source_branch_id: Optional[str]
+    destination_branch_id: Optional[str]
+    source_inventory_id: str
+    destination_inventory_id: str
+    source_lot_id: str
+    destination_lot_id: str
+    quantity: int
+    reason: str
+    actor_user_id: str
+    created_at: str

@@ -8,10 +8,11 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 from typing import Optional, List
 import logging
+from datetime import UTC, datetime
 
 from app.extensions import get_db
 from app.schemas.laboratory import LabTestResponse, LabTestCreate, LabOrderResponse, LabOrderCreate, LabOrderUpdate, \
-    LabResultResponse, LabResultCreate
+    LabResultResponse, LabResultCreate, LabResultAmendment
 from app.services.clinical_workflow_service import ClinicalWorkflowService
 from app.services.lab_service import LabService
 from app.services.order_workflow_service import OrderWorkflowService
@@ -22,7 +23,7 @@ from app.utils.branch_scope import ensure_patient_branch_access, require_facilit
 from app.models.user import User
 from app.models.patient import Patient
 from app.models.facility import Facility
-from app.models.lab import LabOrder, LabResult
+from app.models.lab import LabOrder, LabResult, LabResultRevision
 from app.models.billing import Invoice
 from app.utils.idempotency import (
     IdempotencyConflictError,
@@ -80,10 +81,14 @@ def _lab_result_response(result) -> LabResultResponse:
     return LabResultResponse(
         id=str(result.id),
         order_id=str(result.order_id),
-        entered_by=None,
+        entered_by=str(result.entered_by_user_id) if result.entered_by_user_id else None,
         value=result.value,
         is_abnormal=result.is_abnormal,
         notes=result.notes,
+        status=result.status,
+        revision_number=result.revision_number,
+        reviewed_by=str(result.reviewed_by_user_id) if result.reviewed_by_user_id else None,
+        released_at=result.released_at.isoformat() if result.released_at else None,
         created_at=result.created_at.isoformat() if result.created_at else "",
         updated_at=result.updated_at.isoformat() if result.updated_at else None
     )
@@ -197,7 +202,7 @@ async def get_lab_orders(
             return []
         query = query.filter_by(status=status)
     else:
-        visible_statuses = ["PENDING", "COLLECTED", "IN_PROGRESS", "COMPLETED"]
+        visible_statuses = ["PENDING", "COLLECTED", "IN_PROGRESS", "RESULT_REVIEW", "COMPLETED"]
         if current_user.role != "LAB_TECH":
             visible_statuses.append("AWAITING_PAYMENT")
         query = query.filter(LabOrder.status.in_(visible_statuses))
@@ -404,6 +409,81 @@ async def update_lab_order_status(
 
 # ==================== Lab Results ====================
 
+def _ensure_lab_invoice_paid(order: LabOrder, db: Session, facility_slug: str) -> None:
+    if not order.invoice_id:
+        return
+    invoice = db.query(Invoice).filter_by(
+        id=order.invoice_id,
+        facility_slug=facility_slug,
+    ).first()
+    if not invoice or (float(invoice.total or 0) > 0 and invoice.status != "PAID"):
+        raise HTTPException(status_code=409, detail="Lab results cannot be released before the diagnostic invoice is paid in full")
+
+
+def _result_facility_id(order: LabOrder, db: Session) -> str:
+    facility_id = order.facility_id or db.query(Facility.id).filter_by(slug=order.facility_slug).scalar()
+    if not facility_id:
+        raise HTTPException(status_code=409, detail="Facility context is unavailable for this result")
+    return str(facility_id)
+
+
+def _notify_lab_result_released(order: LabOrder, result: LabResult, patient: Patient | None, current_user: User) -> None:
+    facility_slug = order.facility_slug
+    amended = result.status == "AMENDED"
+    OrderWorkflowService.record(
+        facility_slug=facility_slug,
+        patient_id=order.patient_id,
+        order_type="lab",
+        order_id=order.id,
+        event_type="lab_result_amended" if amended else "lab_result_released",
+        status="COMPLETED",
+        title="Lab result amended" if amended else "Lab result released",
+        message=f"{'Amended result' if amended else 'Result released'} for {order.test.name if order.test else 'lab order'}.",
+        actor_id=current_user.id,
+        target_role="DOCTOR",
+        metadata={"result_id": result.id, "revision_number": result.revision_number, "is_abnormal": result.is_abnormal},
+    )
+    if patient:
+        PatientNotificationService.create(
+            facility_slug=facility_slug,
+            patient=patient,
+            notification_type="lab_result_amended" if amended else "lab_result_ready",
+            title="Lab result amended" if amended else "Lab result ready",
+            message="Your lab result was amended. Please contact your care team for review." if amended else "Your lab result is ready. Please contact your care team for review.",
+            source_type="lab_order",
+            source_id=order.id,
+            metadata={"result_id": result.id, "revision_number": result.revision_number},
+        )
+    publish_tenant_event(
+        event_type="lab_result.released",
+        facility_slug=facility_slug,
+        branch_id=order.branch_id or order.department_id,
+        roles=["ADMIN", "BRANCH_ADMIN", "DOCTOR", "LAB_TECH"],
+        modules=["lab", "consultations", "records"],
+        resource_id=order.id,
+        payload={"patient_id": order.patient_id, "result_id": result.id, "revision_number": result.revision_number},
+    )
+    ClinicalWorkflowService.notify_user(
+        order.ordered_by,
+        facility_slug,
+        "info",
+        "Lab result ready",
+        f"A lab result is ready for order {order.id}",
+    )
+    OrderWorkflowService.record(
+        facility_slug=facility_slug,
+        patient_id=order.patient_id,
+        order_type="lab",
+        order_id=order.id,
+        event_type="doctor_notified",
+        status="NOTIFIED",
+        title="Doctor notified",
+        message="Ordering clinician was notified that the lab result is ready.",
+        actor_id=current_user.id,
+        target_role="DOCTOR",
+        metadata={"ordered_by": order.ordered_by},
+    )
+
 @router.get("/results/{order_id}", response_model=LabResultResponse)
 async def get_lab_result(
     order_id: str,
@@ -434,79 +514,169 @@ async def create_lab_result(
     require_tenant_row(order, current_user, "Lab order not found")
     _ensure_lab_order_branch_access(order, current_user, db)
 
-    if current_user.role == "LAB_TECH" and order.status == "AWAITING_PAYMENT":
+    if order.status == "AWAITING_PAYMENT":
         raise HTTPException(status_code=404, detail="Lab order not found")
+    _ensure_lab_invoice_paid(order, db, facility_slug)
+    if order.status not in {"COLLECTED", "IN_PROGRESS", "RESULT_REVIEW"}:
+        raise HTTPException(status_code=409, detail="Collect the specimen before entering a result")
+    if not (data.value or "").strip() and not (data.notes or "").strip():
+        raise HTTPException(status_code=422, detail="Enter a result value or interpretation note")
 
-    if order.invoice_id:
-        from app.models.billing import Invoice
-        invoice = db.query(Invoice).filter_by(id=order.invoice_id, facility_slug=facility_slug).first()
-        if not invoice or (float(invoice.total or 0) > 0 and invoice.status != "PAID"):
-            raise HTTPException(status_code=409, detail="Lab results cannot be released before the diagnostic invoice is paid in full")
-
-    if order.status == 'COMPLETED':
-        existing_result = LabService.get_result_by_order(order_id)
-        if existing_result:
-            response.status_code = status.HTTP_200_OK
-            return _lab_result_response(existing_result)
-        raise HTTPException(status_code=409, detail="Lab order already completed")
-
-    result, created = LabService.create_lab_result(order_id, data.model_dump())
+    result, created = LabService.create_lab_result(order_id, data.model_dump(), current_user.id)
     if not created:
+        if result.status != "DRAFT" or any(
+            getattr(result, field) != value
+            for field, value in data.model_dump().items()
+        ):
+            raise HTTPException(status_code=409, detail="A result already exists for this order")
         response.status_code = status.HTTP_200_OK
         return _lab_result_response(result)
-    patient = db.query(Patient).filter_by(id=order.patient_id, facility_slug=facility_slug).first()
-    OrderWorkflowService.record(
-        facility_slug=facility_slug,
-        patient_id=order.patient_id,
-        order_type="lab",
-        order_id=order.id,
-        event_type="lab_result_released",
-        status="COMPLETED",
-        title="Lab result released",
-        message=f"Result released for {order.test.name if order.test else 'lab order'}.",
-        actor_id=current_user.id,
-        target_role="DOCTOR",
-        metadata={"result_id": result.id, "is_abnormal": result.is_abnormal},
-    )
-    if patient:
-        PatientNotificationService.create(
-            facility_slug=facility_slug,
-            patient=patient,
-            notification_type="lab_result_ready",
-            title="Lab result ready",
-            message="Your lab result is ready. Please contact your care team for review.",
-            source_type="lab_order",
-            source_id=order.id,
-            metadata={"result_id": result.id, "is_abnormal": result.is_abnormal},
-        )
-    publish_tenant_event(
-        event_type="lab_result.released",
-        facility_slug=facility_slug,
-        branch_id=order.branch_id or order.department_id,
-        roles=["ADMIN", "BRANCH_ADMIN", "DOCTOR", "LAB_TECH"],
-        modules=["lab", "consultations", "records"],
-        resource_id=order.id,
-        payload={"patient_id": order.patient_id, "result_id": result.id},
-    )
-    ClinicalWorkflowService.notify_user(
-        order.ordered_by,
-        facility_slug,
-        "info",
-        "Lab result ready",
-        f"A lab result is ready for order {order.id}",
-    )
-    OrderWorkflowService.record(
-        facility_slug=facility_slug,
-        patient_id=order.patient_id,
-        order_type="lab",
-        order_id=order.id,
-        event_type="doctor_notified",
-        status="NOTIFIED",
-        title="Doctor notified",
-        message="Ordering clinician was notified that the lab result is ready.",
-        actor_id=current_user.id,
-        target_role="DOCTOR",
-        metadata={"ordered_by": order.ordered_by},
-    )
-
     return _lab_result_response(result)
+
+
+@router.post("/results/{order_id}/release", response_model=LabResultResponse)
+async def release_lab_result(
+    order_id: str,
+    current_user: User = Depends(role_required('ADMIN', 'BRANCH_ADMIN', 'DOCTOR')),
+    db: Session = Depends(get_db),
+):
+    facility_slug = require_facility_slug(current_user)
+    order = LabService.get_lab_order_by_id(order_id)
+    require_tenant_row(order, current_user, "Lab order not found")
+    _ensure_lab_order_branch_access(order, current_user, db)
+    result = db.query(LabResult).filter_by(order_id=order.id).with_for_update().first()
+    if not result:
+        raise HTTPException(status_code=404, detail="Lab result not found")
+    if result.status != "DRAFT":
+        raise HTTPException(status_code=409, detail="Only a draft result can be released")
+    if result.entered_by_user_id and str(result.entered_by_user_id) == str(current_user.id):
+        raise HTTPException(status_code=403, detail="A different authorized clinician must review and release this result")
+    _ensure_lab_invoice_paid(order, db, facility_slug)
+
+    released_at = datetime.now(UTC).replace(tzinfo=None)
+    result.status = "RELEASED"
+    result.reviewed_by_user_id = current_user.id
+    result.reviewed_at = released_at
+    result.released_at = released_at
+    result.revision_number = max(int(result.revision_number or 0), 0) + 1
+    order.status = "COMPLETED"
+    order.completed_date = released_at
+    db.add(LabResultRevision(
+        result_id=result.id,
+        order_id=order.id,
+        facility_id=_result_facility_id(order, db),
+        facility_slug=facility_slug,
+        revision_number=result.revision_number,
+        value=result.value,
+        is_abnormal=bool(result.is_abnormal),
+        notes=result.notes,
+        entered_by_user_id=result.entered_by_user_id,
+        released_by_user_id=current_user.id,
+        released_at=released_at,
+    ))
+    from app.services.audit_log_service import AuditLogService
+    AuditLogService.log_action(
+        user_id=current_user.id,
+        action="LAB_RESULT_RELEASED",
+        resource_type="lab_result",
+        resource_id=result.id,
+        details={"order_id": order.id, "revision_number": result.revision_number},
+        facility_id=_result_facility_id(order, db),
+        facility_slug=facility_slug,
+        commit=False,
+        raise_on_error=True,
+        session=db,
+    )
+    db.commit()
+    patient = db.query(Patient).filter_by(id=order.patient_id, facility_slug=facility_slug).first()
+    _notify_lab_result_released(order, result, patient, current_user)
+    return _lab_result_response(result)
+
+
+@router.post("/results/{order_id}/amend", response_model=LabResultResponse)
+async def amend_lab_result(
+    order_id: str,
+    data: LabResultAmendment,
+    current_user: User = Depends(role_required('ADMIN', 'BRANCH_ADMIN', 'DOCTOR')),
+    db: Session = Depends(get_db),
+):
+    facility_slug = require_facility_slug(current_user)
+    order = LabService.get_lab_order_by_id(order_id)
+    require_tenant_row(order, current_user, "Lab order not found")
+    _ensure_lab_order_branch_access(order, current_user, db)
+    result = db.query(LabResult).filter_by(order_id=order.id).with_for_update().first()
+    if not result or result.status not in {"RELEASED", "AMENDED"}:
+        raise HTTPException(status_code=404, detail="Released lab result not found")
+    if result.reviewed_by_user_id and str(result.reviewed_by_user_id) == str(current_user.id):
+        raise HTTPException(status_code=403, detail="A different authorized clinician must approve this amendment")
+    _ensure_lab_invoice_paid(order, db, facility_slug)
+
+    amendment = data.model_dump()
+    if not (amendment["value"] or "").strip() and not (amendment["notes"] or "").strip():
+        raise HTTPException(status_code=422, detail="An amended result must contain a value or interpretation note")
+    now = datetime.now(UTC).replace(tzinfo=None)
+    db.add(LabResultRevision(
+        result_id=result.id,
+        order_id=order.id,
+        facility_id=_result_facility_id(order, db),
+        facility_slug=facility_slug,
+        revision_number=int(result.revision_number or 1),
+        value=result.value,
+        is_abnormal=bool(result.is_abnormal),
+        notes=result.notes,
+        amendment_reason=result.amendment_reason,
+        entered_by_user_id=result.entered_by_user_id,
+        released_by_user_id=result.reviewed_by_user_id,
+        released_at=result.released_at or result.result_date or now,
+    ))
+    result.value = amendment["value"]
+    result.is_abnormal = amendment["is_abnormal"]
+    result.notes = amendment["notes"]
+    result.amendment_reason = amendment["reason"]
+    result.status = "AMENDED"
+    result.revision_number = int(result.revision_number or 1) + 1
+    result.reviewed_by_user_id = current_user.id
+    result.reviewed_at = now
+    result.released_at = now
+    from app.services.audit_log_service import AuditLogService
+    AuditLogService.log_action(
+        user_id=current_user.id,
+        action="LAB_RESULT_AMENDED",
+        resource_type="lab_result",
+        resource_id=result.id,
+        details={"order_id": order.id, "revision_number": result.revision_number, "reason": amendment["reason"]},
+        facility_id=_result_facility_id(order, db),
+        facility_slug=facility_slug,
+        commit=False,
+        raise_on_error=True,
+        session=db,
+    )
+    db.commit()
+    patient = db.query(Patient).filter_by(id=order.patient_id, facility_slug=facility_slug).first()
+    _notify_lab_result_released(order, result, patient, current_user)
+    return _lab_result_response(result)
+
+
+@router.get("/results/{order_id}/revisions")
+async def get_lab_result_revisions(
+    order_id: str,
+    current_user: User = Depends(role_required('ADMIN', 'BRANCH_ADMIN', 'DOCTOR', 'LAB_TECH')),
+    db: Session = Depends(get_db),
+):
+    order = LabService.get_lab_order_by_id(order_id)
+    require_tenant_row(order, current_user, "Lab order not found")
+    _ensure_lab_order_branch_access(order, current_user, db)
+    revisions = db.query(LabResultRevision).filter_by(
+        order_id=order.id,
+        facility_slug=require_facility_slug(current_user),
+    ).order_by(LabResultRevision.revision_number.desc()).all()
+    return [{
+        "revision_number": item.revision_number,
+        "value": item.value,
+        "is_abnormal": item.is_abnormal,
+        "notes": item.notes,
+        "amendment_reason": item.amendment_reason,
+        "entered_by": item.entered_by_user_id,
+        "released_by": item.released_by_user_id,
+        "released_at": item.released_at.isoformat(),
+    } for item in revisions]

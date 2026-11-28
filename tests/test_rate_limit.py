@@ -54,6 +54,11 @@ class RateLimitRedisTest(unittest.TestCase):
             60,
         )
 
+    def test_patient_portal_auth_and_recovery_have_auth_rate_limits(self):
+        self.assertEqual(rate_limit.AUTH_ENDPOINT_LIMITS[("POST", "/api/v1/patient-portal/login")].limit, 5)
+        self.assertEqual(rate_limit.AUTH_ENDPOINT_LIMITS[("POST", "/api/v1/patient-portal/password-reset/request")].limit, 3)
+        self.assertEqual(rate_limit.AUTH_ENDPOINT_LIMITS[("POST", "/api/v1/patient-portal/password-reset/confirm")].limit, 5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -25,6 +25,7 @@ MODULE_ROUTE_PREFIXES = {
     "/api/v1/reports": "reports",
     "/api/v1/patient-notifications": "reception",
     "/api/v1/order-workflow": "consultations",
+    "/api/v1/diagnostic-intake": "reception",
 }
 
 MODULE_ACCESS_EXEMPT_PATHS = {

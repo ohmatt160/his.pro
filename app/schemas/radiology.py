@@ -20,7 +20,8 @@ class RadiologyUpdate(BaseModel):
 
 
 class RadiologyReport(BaseModel):
-    report: str = Field(...)
+    report: str = Field(..., min_length=1, max_length=30000)
+    amendment_reason: Optional[str] = Field(None, max_length=1000)
 
 
 class RadiologyResponse(BaseModel):
@@ -37,6 +38,12 @@ class RadiologyResponse(BaseModel):
     radiologist_id: Optional[str]
     report: Optional[str]
     report_date: Optional[str]
+    report_status: str = "NONE"
+    report_revision_number: int = 0
+    report_entered_by_user_id: Optional[str] = None
+    report_reviewed_by_user_id: Optional[str] = None
+    report_reviewed_at: Optional[str] = None
+    report_amendment_reason: Optional[str] = None
     request_date: str
     patient_name: Optional[str]
     requested_by_name: Optional[str]

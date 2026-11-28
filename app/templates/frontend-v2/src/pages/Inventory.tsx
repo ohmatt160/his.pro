@@ -1,16 +1,20 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTenantParams } from "@/context/TenantRoutingContext";
+import { useAuth } from "@/context/AuthContext";
 import { motion } from "framer-motion";
 import {
   ArrowLeft,
   Boxes,
+  History,
   Package,
   PackagePlus,
   Plus,
   Search,
   TriangleAlert,
   Truck,
+  ArrowRightLeft,
+  ClipboardCheck,
 } from "lucide-react";
 import { apiClient } from "@/api/client";
 import { Button } from "@/components/ui/button";
@@ -39,6 +43,7 @@ import {
   type ResourceErrors,
 } from "@/lib/resource-loading";
 import { useRealtimeRefresh } from "@/hooks/useRealtimeRefresh";
+import { createIdempotencyKey } from "@/lib/idempotency";
 
 type InventoryItem = {
   id: string;
@@ -55,6 +60,7 @@ type InventoryItem = {
   supplier_name?: string | null;
   unit_cost: number;
   needs_reorder: boolean;
+  branch_id?: string | null;
 };
 
 type Supplier = {
@@ -62,7 +68,20 @@ type Supplier = {
   name: string;
 };
 
+type InventoryMovement = {
+  id: string;
+  movement_type: string;
+  quantity_delta: number;
+  quantity_before: number;
+  quantity_after: number;
+  reason: string;
+  reference?: string | null;
+  created_at: string;
+};
+
 type InventoryResource = "items" | "suppliers";
+type InventoryLot = { id: string; inventory_id: string; lot_number: string; expiry_date?: string | null; quantity_on_hand: number };
+type InventoryTransfer = { id: string; source_inventory_id: string; destination_inventory_id: string; quantity: number; reason: string; created_at: string };
 
 const emptyItemForm = {
   name: "",
@@ -81,6 +100,9 @@ const emptyStockForm = {
   item_id: "",
   adjustment_type: "addition",
   current_stock: "",
+  reason: "",
+  lot_number: "",
+  expiry_date: "",
 };
 
 const formatCurrency = (value: number) =>
@@ -93,12 +115,23 @@ const formatCurrency = (value: number) =>
 const Inventory = () => {
   const navigate = useNavigate();
   const { facilitySlug = "" } = useTenantParams();
+  const { user } = useAuth();
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [showItemDialog, setShowItemDialog] = useState(false);
   const [showStockDialog, setShowStockDialog] = useState(false);
+  const [showTransferDialog, setShowTransferDialog] = useState(false);
+  const [showCountDialog, setShowCountDialog] = useState(false);
+  const [countLots, setCountLots] = useState<InventoryLot[]>([]);
+  const [countForm, setCountForm] = useState({ inventory_id: "", lot_id: "", counted_quantity: "", reason: "" });
+  const [lots, setLots] = useState<InventoryLot[]>([]);
+  const [transfers, setTransfers] = useState<InventoryTransfer[]>([]);
+  const [transferForm, setTransferForm] = useState({ source_inventory_id: "", source_lot_id: "", destination_inventory_id: "", quantity: "", reason: "" });
+  const [historyItem, setHistoryItem] = useState<InventoryItem | null>(null);
+  const [historyRows, setHistoryRows] = useState<InventoryMovement[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [itemForm, setItemForm] = useState(emptyItemForm);
   const [stockForm, setStockForm] = useState(emptyStockForm);
   const [error, setError] = useState("");
@@ -204,12 +237,78 @@ const Inventory = () => {
       await apiClient.put<InventoryItem>(`/inventory/${stockForm.item_id}/stock`, {
         adjustment_type: stockForm.adjustment_type,
         current_stock: quantity,
+        reason: stockForm.reason,
+        lot_number: stockForm.lot_number || undefined,
+        expiry_date: stockForm.expiry_date || undefined,
       });
       setStockForm(emptyStockForm);
       setShowStockDialog(false);
       await loadInventory();
     } catch (stockError) {
       setError(stockError instanceof Error ? stockError.message : "Stock update failed.");
+    }
+  };
+
+  const loadTransferData = async () => {
+    setTransfers(await apiClient.get<InventoryTransfer[]>("/inventory/transfers?per_page=20"));
+  };
+
+  const loadLots = async (inventoryId: string) => {
+    setTransferForm((current) => ({ ...current, source_inventory_id: inventoryId, source_lot_id: "" }));
+    setLots(inventoryId ? await apiClient.get<InventoryLot[]>(`/inventory/lots?inventory_id=${encodeURIComponent(inventoryId)}&per_page=100`) : []);
+  };
+
+  const submitTransfer = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError("");
+    try {
+      await apiClient.request("/inventory/transfers", {
+        method: "POST",
+        headers: { "Idempotency-Key": createIdempotencyKey("inventory-transfer") },
+        body: { ...transferForm, quantity: Number(transferForm.quantity) },
+      });
+      setTransferForm({ source_inventory_id: "", source_lot_id: "", destination_inventory_id: "", quantity: "", reason: "" });
+      setShowTransferDialog(false);
+      await Promise.all([loadInventory(), loadTransferData()]);
+    } catch (transferError) {
+      setError(transferError instanceof Error ? transferError.message : "Stock transfer failed.");
+    }
+  };
+
+  const loadCountLots = async (inventoryId: string) => {
+    setCountForm({ inventory_id: inventoryId, lot_id: "", counted_quantity: "", reason: "" });
+    setCountLots(inventoryId ? await apiClient.get<InventoryLot[]>(`/inventory/lots?inventory_id=${encodeURIComponent(inventoryId)}&include_empty=true&per_page=100`) : []);
+  };
+
+  const submitCount = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError("");
+    try {
+      await apiClient.request(`/inventory/lots/${encodeURIComponent(countForm.lot_id)}/reconcile`, {
+        method: "POST",
+        headers: { "Idempotency-Key": createIdempotencyKey("inventory-count") },
+        body: { counted_quantity: Number(countForm.counted_quantity), reason: countForm.reason },
+      });
+      setShowCountDialog(false);
+      await loadInventory();
+    } catch (countError) {
+      setError(countError instanceof Error ? countError.message : "Stock count could not be saved.");
+    }
+  };
+
+  const openHistory = async (item: InventoryItem) => {
+    setHistoryItem(item);
+    setHistoryRows([]);
+    setHistoryLoading(true);
+    try {
+      const rows = await apiClient.get<InventoryMovement[]>(
+        `/inventory/movements?inventory_id=${encodeURIComponent(item.id)}&per_page=50`
+      );
+      setHistoryRows(rows);
+    } catch (historyError) {
+      setError(historyError instanceof Error ? historyError.message : "Stock history could not be loaded.");
+    } finally {
+      setHistoryLoading(false);
     }
   };
 
@@ -231,6 +330,8 @@ const Inventory = () => {
             </p>
           </div>
           <div className="flex gap-2">
+            {user && ["admin", "branch_admin", "pharmacist", "store_keeper"].includes(user.role) && <Button variant="outline" onClick={() => setShowCountDialog(true)}><ClipboardCheck className="mr-2 h-4 w-4" /> Count Stock</Button>}
+            {user?.role === "admin" && <Button variant="outline" onClick={() => { setShowTransferDialog(true); loadTransferData().catch(() => undefined); }}><ArrowRightLeft className="mr-2 h-4 w-4" /> Transfer Stock</Button>}
             <Button variant="outline" onClick={() => setShowStockDialog(true)}>
               <PackagePlus className="mr-2 h-4 w-4" /> Adjust Stock
             </Button>
@@ -288,7 +389,7 @@ const Inventory = () => {
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ delay: index * 0.03 }}
-                    className="grid gap-3 rounded-xl border border-border/60 p-4 transition-colors hover:border-primary/30 lg:grid-cols-[1.2fr_.7fr_.8fr_.8fr_auto]"
+                    className="grid gap-3 rounded-xl border border-border/60 p-4 transition-colors hover:border-primary/30 lg:grid-cols-[1.2fr_.7fr_.8fr_.8fr_auto_auto]"
                   >
                     <div>
                       <p className="font-semibold text-foreground">{item.name}</p>
@@ -308,25 +409,30 @@ const Inventory = () => {
                         </p>
                       )}
                     </div>
-                    <Button
-                      variant="outline"
-                      onClick={() => {
+                    <div className="flex gap-2">
+                      <Button variant="ghost" size="icon" title="View stock history" aria-label={`View ${item.name} stock history`} onClick={() => void openHistory(item)}>
+                        <History className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        variant="outline"
+                        onClick={() => {
                         setStockForm({
+                          ...emptyStockForm,
                           item_id: item.id,
                           adjustment_type: "addition",
                           current_stock: "",
                         });
                         setShowStockDialog(true);
                       }}
-                    >
-                      Adjust
-                    </Button>
+                        >Adjust</Button>
+                    </div>
                   </motion.div>
                 ))}
               </div>
             )}
           </CardContent>
         </Card>
+        {user?.role === "admin" && transfers.length > 0 && <Card className="border-border/60"><CardHeader><CardTitle className="text-base">Recent Stock Transfers</CardTitle></CardHeader><CardContent className="divide-y divide-border">{transfers.map((row) => <div key={row.id} className="flex flex-wrap justify-between gap-2 py-3 text-sm"><span>{items.find((item) => item.id === row.source_inventory_id)?.name ?? "Stock item"} to {items.find((item) => item.id === row.destination_inventory_id)?.name ?? "Stock item"}</span><span>{row.quantity} units · {new Date(row.created_at).toLocaleString()}</span></div>)}</CardContent></Card>}
       </main>
 
       <Dialog open={showItemDialog} onOpenChange={setShowItemDialog}>
@@ -397,9 +503,53 @@ const Inventory = () => {
               onChange={(value) => setStockForm((current) => ({ ...current, adjustment_type: value }))}
             />
             <Field label="Quantity" type="number" value={stockForm.current_stock} onChange={(value) => setStockForm((current) => ({ ...current, current_stock: value }))} required />
+            {items.find((item) => item.id === stockForm.item_id)?.category === "medication" && stockForm.adjustment_type !== "reduction" && <><Field label="Batch / lot number" value={stockForm.lot_number} onChange={(value) => setStockForm((current) => ({ ...current, lot_number: value }))} required /><Field label="Expiry date" type="date" value={stockForm.expiry_date} onChange={(value) => setStockForm((current) => ({ ...current, expiry_date: value }))} required /></>}
+            <Field label="Reason" value={stockForm.reason} onChange={(value) => setStockForm((current) => ({ ...current, reason: value }))} required />
             {error && <FormError message={error} />}
             <DialogActions onCancel={() => setShowStockDialog(false)} submitLabel="Save Stock" />
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showTransferDialog} onOpenChange={setShowTransferDialog}><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogHeader><DialogTitle>Transfer Stock</DialogTitle><DialogDescription>Move an existing batch between branch stock locations.</DialogDescription></DialogHeader><form onSubmit={submitTransfer} className="space-y-4 pt-2">
+        <SelectField label="Source item" value={transferForm.source_inventory_id} placeholder="Choose source item" options={items.filter((item) => item.current_stock > 0).map((item) => ({ value: item.id, label: `${item.name} · ${item.current_stock} ${item.unit}` }))} onChange={(value) => void loadLots(value)} />
+        <SelectField label="Source lot" value={transferForm.source_lot_id} placeholder="Choose batch" options={lots.map((lot) => ({ value: lot.id, label: `${lot.lot_number} · ${lot.quantity_on_hand} available${lot.expiry_date ? ` · exp ${lot.expiry_date}` : ""}` }))} onChange={(value) => setTransferForm((current) => ({ ...current, source_lot_id: value }))} />
+        <SelectField label="Destination item" value={transferForm.destination_inventory_id} placeholder="Choose destination branch item" options={items.filter((item) => item.id !== transferForm.source_inventory_id && item.sku === items.find((source) => source.id === transferForm.source_inventory_id)?.sku && item.branch_id !== items.find((source) => source.id === transferForm.source_inventory_id)?.branch_id).map((item) => ({ value: item.id, label: `${item.name} · ${item.branch_id ?? "Central"}` }))} onChange={(value) => setTransferForm((current) => ({ ...current, destination_inventory_id: value }))} />
+        <Field label="Quantity" type="number" value={transferForm.quantity} onChange={(value) => setTransferForm((current) => ({ ...current, quantity: value }))} required />
+        <Field label="Reason" value={transferForm.reason} onChange={(value) => setTransferForm((current) => ({ ...current, reason: value }))} required />
+        {error && <FormError message={error} />}<DialogActions onCancel={() => setShowTransferDialog(false)} submitLabel="Transfer" />
+      </form></DialogContent></Dialog>
+
+      <Dialog open={showCountDialog} onOpenChange={setShowCountDialog}><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogHeader><DialogTitle>Count Stock</DialogTitle><DialogDescription>Reconcile one batch. Every variance is recorded in the stock ledger and audit history.</DialogDescription></DialogHeader><form onSubmit={submitCount} className="space-y-4 pt-2">
+        <SelectField label="Item" value={countForm.inventory_id} placeholder="Choose item" options={items.map((item) => ({ value: item.id, label: `${item.name} · ${item.sku}` }))} onChange={(value) => void loadCountLots(value)} />
+        <SelectField label="Batch / lot" value={countForm.lot_id} placeholder="Choose batch" options={countLots.map((lot) => ({ value: lot.id, label: `${lot.lot_number} · system count ${lot.quantity_on_hand}${lot.expiry_date ? ` · exp ${lot.expiry_date}` : ""}` }))} onChange={(value) => { const selected = countLots.find((lot) => lot.id === value); setCountForm((current) => ({ ...current, lot_id: value, counted_quantity: String(selected?.quantity_on_hand ?? "") })); }} />
+        <Field label="Physical count" type="number" value={countForm.counted_quantity} onChange={(value) => setCountForm((current) => ({ ...current, counted_quantity: value }))} required />
+        <Field label="Reason / count reference" value={countForm.reason} onChange={(value) => setCountForm((current) => ({ ...current, reason: value }))} required />
+        {error && <FormError message={error} />}<DialogActions onCancel={() => setShowCountDialog(false)} submitLabel="Record Count" />
+      </form></DialogContent></Dialog>
+
+      <Dialog open={Boolean(historyItem)} onOpenChange={(open) => !open && setHistoryItem(null)}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Stock history{historyItem ? `: ${historyItem.name}` : ""}</DialogTitle>
+            <DialogDescription>Recorded stock movements for this item.</DialogDescription>
+          </DialogHeader>
+          {historyLoading ? <p className="py-6 text-sm text-muted-foreground">Loading history...</p> : historyRows.length ? (
+            <div className="divide-y divide-border">
+              {historyRows.map((row) => (
+                <div key={row.id} className="grid gap-1 py-3 sm:grid-cols-[1fr_auto]">
+                  <div>
+                    <p className="font-medium">{row.movement_type.replaceAll("_", " ")} · {row.quantity_delta > 0 ? "+" : ""}{row.quantity_delta}</p>
+                    <p className="text-sm text-muted-foreground">{row.reason}{row.reference ? ` · ${row.reference}` : ""}</p>
+                  </div>
+                  <div className="text-left text-sm text-muted-foreground sm:text-right">
+                    <p>{row.quantity_before} → {row.quantity_after}</p>
+                    <p>{new Date(row.created_at).toLocaleString()}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : <p className="py-6 text-sm text-muted-foreground">No stock movements have been recorded.</p>}
         </DialogContent>
       </Dialog>
     </div>

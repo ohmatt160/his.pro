@@ -33,6 +33,7 @@ class AuditLogService:
         details=None,
         ip_address=None,
         user_agent=None,
+        facility_id=None,
         facility_slug=None,
         request=None,
         commit=True,
@@ -47,7 +48,7 @@ class AuditLogService:
                 action=action,
                 resource_type=resource_type,
                 resource_id=resource_id,
-                facility_id=(
+                facility_id=facility_id or (
                     getattr(request.state, "tenant_id", None) if request else None
                 ),
                 facility_slug=facility_slug,
