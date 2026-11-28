@@ -128,7 +128,8 @@ def upgrade():
         sa.column("idempotency_key", sa.String), sa.column("id", sa.String),
         sa.column("created_at", sa.DateTime), sa.column("updated_at", sa.DateTime),
     )
-    legacy_rows = connection.execution_options(stream_results=True).execute(
+    # Scope streaming to this SELECT; connection-level options can affect later DDL.
+    legacy_rows = connection.execute(
         sa.select(
             inventory_table.c.id,
             inventory_table.c.facility_id,
@@ -136,33 +137,36 @@ def upgrade():
             inventory_table.c.branch_id,
             inventory_table.c.current_stock,
             inventory_table.c.unit_cost,
-        )
+        ).execution_options(stream_results=True)
     )
     now = datetime.utcnow()
-    for rows in legacy_rows.partitions(500):
-        movements = []
-        for row in rows:
-            stock = int(row.current_stock or 0)
-            movements.append({
-                "facility_id": row.facility_id,
-                "facility_slug": row.facility_slug,
-                "branch_id": row.branch_id,
-                "inventory_id": row.id,
-                "actor_user_id": None,
-                "movement_type": "MIGRATION_OPENING",
-                "quantity_delta": stock,
-                "quantity_before": 0,
-                "quantity_after": stock,
-                "unit_cost": row.unit_cost,
-                "reason": "Opening balance carried forward from legacy stock",
-                "reference": None,
-                "idempotency_key": f"migration:opening:{row.id}",
-                "id": str(uuid.uuid4()),
-                "created_at": now,
-                "updated_at": now,
-            })
-        if movements:
-            connection.execute(movement_table.insert(), movements)
+    try:
+        for rows in legacy_rows.partitions(500):
+            movements = []
+            for row in rows:
+                stock = int(row.current_stock or 0)
+                movements.append({
+                    "facility_id": row.facility_id,
+                    "facility_slug": row.facility_slug,
+                    "branch_id": row.branch_id,
+                    "inventory_id": row.id,
+                    "actor_user_id": None,
+                    "movement_type": "MIGRATION_OPENING",
+                    "quantity_delta": stock,
+                    "quantity_before": 0,
+                    "quantity_after": stock,
+                    "unit_cost": row.unit_cost,
+                    "reason": "Opening balance carried forward from legacy stock",
+                    "reference": None,
+                    "idempotency_key": f"migration:opening:{row.id}",
+                    "id": str(uuid.uuid4()),
+                    "created_at": now,
+                    "updated_at": now,
+                })
+            if movements:
+                connection.execute(movement_table.insert(), movements)
+    finally:
+        legacy_rows.close()
 
     if connection.dialect.name == "postgresql":
         op.execute(sa.text("""
