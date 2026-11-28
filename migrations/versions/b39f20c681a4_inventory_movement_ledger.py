@@ -17,14 +17,35 @@ branch_labels = None
 depends_on = None
 
 
-def upgrade():
-    with op.batch_alter_table("inventory") as batch_op:
-        batch_op.add_column(sa.Column("facility_id", sa.String(length=36), nullable=True))
-        batch_op.add_column(sa.Column("branch_id", sa.String(length=36), nullable=True))
-        batch_op.create_foreign_key("fk_inventory_facility_id_facilities", "facilities", ["facility_id"], ["id"])
-        batch_op.create_foreign_key("fk_inventory_branch_id_branches", "branches", ["branch_id"], ["id"])
+def _has_foreign_key(inspector, table_name, column_name, referred_table):
+    return any(
+        fk.get("constrained_columns") == [column_name]
+        and fk.get("referred_table") == referred_table
+        and fk.get("referred_columns") == ["id"]
+        for fk in inspector.get_foreign_keys(table_name)
+    )
 
-    op.create_index("ix_inventory_facility_id", "inventory", ["facility_id"])
+
+def upgrade():
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    inventory_columns = {column["name"] for column in inspector.get_columns("inventory")}
+    inventory_indexes = {index["name"] for index in inspector.get_indexes("inventory")}
+    has_facility_fk = _has_foreign_key(inspector, "inventory", "facility_id", "facilities")
+    has_branch_fk = _has_foreign_key(inspector, "inventory", "branch_id", "branches")
+
+    with op.batch_alter_table("inventory") as batch_op:
+        if "facility_id" not in inventory_columns:
+            batch_op.add_column(sa.Column("facility_id", sa.String(length=36), nullable=True))
+        if "branch_id" not in inventory_columns:
+            batch_op.add_column(sa.Column("branch_id", sa.String(length=36), nullable=True))
+        if not has_facility_fk:
+            batch_op.create_foreign_key("fk_inventory_facility_id_facilities", "facilities", ["facility_id"], ["id"])
+        if not has_branch_fk:
+            batch_op.create_foreign_key("fk_inventory_branch_id_branches", "branches", ["branch_id"], ["id"])
+
+    if "ix_inventory_facility_id" not in inventory_indexes:
+        op.create_index("ix_inventory_facility_id", "inventory", ["facility_id"])
 
     op.execute(sa.text(
         "UPDATE inventory SET facility_id = (SELECT facilities.id FROM facilities "
@@ -38,18 +59,21 @@ def upgrade():
         "WHERE (SELECT COUNT(*) FROM branches WHERE branches.facility_id = inventory.facility_id) = 1"
     ))
 
-    op.drop_index("uq_inventory_active_facility_sku", table_name="inventory")
+    if "uq_inventory_active_facility_sku" in inventory_indexes:
+        op.drop_index("uq_inventory_active_facility_sku", table_name="inventory")
     op.create_index(
         "uq_inventory_active_facility_sku", "inventory", ["facility_slug", "sku"], unique=True,
         postgresql_where=sa.text("is_active = true AND branch_id IS NULL"),
         sqlite_where=sa.text("is_active = 1 AND branch_id IS NULL"),
     )
-    op.create_index(
-        "uq_inventory_active_branch_sku", "inventory", ["facility_slug", "branch_id", "sku"], unique=True,
-        postgresql_where=sa.text("is_active = true AND branch_id IS NOT NULL"),
-        sqlite_where=sa.text("is_active = 1 AND branch_id IS NOT NULL"),
-    )
-    op.create_index("ix_inventory_branch_id", "inventory", ["branch_id"])
+    if "uq_inventory_active_branch_sku" not in inventory_indexes:
+        op.create_index(
+            "uq_inventory_active_branch_sku", "inventory", ["facility_slug", "branch_id", "sku"], unique=True,
+            postgresql_where=sa.text("is_active = true AND branch_id IS NOT NULL"),
+            sqlite_where=sa.text("is_active = 1 AND branch_id IS NOT NULL"),
+        )
+    if "ix_inventory_branch_id" not in inventory_indexes:
+        op.create_index("ix_inventory_branch_id", "inventory", ["branch_id"])
 
     op.create_table(
         "inventory_movements",
